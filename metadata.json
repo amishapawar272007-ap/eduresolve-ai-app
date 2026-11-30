@@ -1,0 +1,6 @@
+{
+  "name": "EduResolve AI",
+  "description": "AI-powered student grievance analysis, repeated pattern detection, root-cause hypotheses, and preventive insights for colleges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
