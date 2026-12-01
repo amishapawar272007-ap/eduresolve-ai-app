@@ -39,6 +39,19 @@ function respond(res: Response, result: ApiHandlerResult): void {
 
 export function createApiApp(): Express {
   const app = express();
+  app.use((req, _res, next) => {
+    if (req.url.startsWith("/api/index") && typeof req.query.route === "string") {
+      const routePath = req.query.route.replace(/^\/+/, "");
+      const queryIndex = req.url.indexOf("?");
+      const params = new URLSearchParams(
+        queryIndex >= 0 ? req.url.slice(queryIndex + 1) : ""
+      );
+      params.delete("route");
+      const qs = params.toString();
+      req.url = `/api/${routePath}${qs ? `?${qs}` : ""}`;
+    }
+    next();
+  });
   app.use(express.json({ limit: "1mb" }));
 
   // Auth Routes
@@ -259,11 +272,15 @@ async function startServer() {
   });
 }
 
+const app = createApiApp();
+export { app };
+export default app;
+
 const isEntrypoint =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(__filename);
 
-if (isEntrypoint) {
+if (!process.env.VERCEL && isEntrypoint) {
   startServer().catch((err) => {
     console.error("Failed to start EduResolve AI server:", err);
     process.exit(1);
