@@ -9,6 +9,9 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "My Merit-cum-Means scholarship renewal for Semester 4 has been stuck at 'Institute Verification Pending' on the portal for 6 weeks. My tuition fee deadline is next Friday and no update has been posted on the notice board.",
     status: "Open",
     urgency: "High",
+    priorityReason: "Tuition fee deadline next Friday after 6-week verification stall.",
+    assignedDepartment: "Scholarship Cell",
+    slaDeadline: "2026-11-26T17:00:00.000Z",
     createdAt: "2026-11-18T09:15:00.000Z",
   },
   {
@@ -19,6 +22,9 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "I paid the Rs. 4,500 semester examination fee through the campus payment portal using UPI. The amount was debited, but the portal timed out and still displays 'Fee Unpaid' without generating a receipt.",
     status: "Open",
     urgency: "High",
+    priorityReason: "Payment debited via UPI without exam fee receipt or settlement.",
+    assignedDepartment: "Accounts & Fee Cell",
+    slaDeadline: "2026-11-24T17:00:00.000Z",
     createdAt: "2026-11-19T11:30:00.000Z",
   },
   {
@@ -29,6 +35,9 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "The ceiling-mounted projector in Lecture Hall LH-204 flickers heavily and shuts down automatically after 10 minutes with a red TEMP indicator light during morning classes.",
     status: "Open",
     urgency: "Medium",
+    priorityReason: "Repeated lecture hall AV disruption affecting morning classes.",
+    assignedDepartment: "Campus Maintenance & AV",
+    slaDeadline: "2026-11-29T17:00:00.000Z",
     createdAt: "2026-11-20T08:45:00.000Z",
   },
   {
@@ -38,7 +47,11 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "I submitted my State Post-Matric scholarship hard-copy verification packet at the Scholarship Cell counter in October, but the portal still shows 'Not Forwarded by Institution'. No acknowledgment slip was issued at submission.",
     status: "Investigating",
     urgency: "High",
+    priorityReason: "Missing counter acknowledgment slip risks state scholarship cutoff.",
+    assignedDepartment: "Scholarship Cell",
+    slaDeadline: "2026-12-03T17:00:00.000Z",
     createdAt: "2026-11-21T14:20:00.000Z",
+    actionTaken: "Reviewing October intake batch register at Scholarship Cell counter.",
     adminNotes:
       "Scholarship Cell checking batch register for October counter submissions.",
   },
@@ -49,7 +62,10 @@ export const DEMO_COMPLAINTS: Complaint[] = [
     description:
       "While paying the end-semester exam registration fee, the payment gateway froze after verification. My bank SMS confirmed debit with reference TXN-88412, yet the exam portal still locks my hall ticket download.",
     status: "Open",
-    urgency: "High",
+    urgency: "Critical",
+    priorityReason: "Critical: student hall ticket download is locked after confirmed payment debit.",
+    assignedDepartment: "Examination Cell",
+    slaDeadline: "2026-11-25T17:00:00.000Z",
     createdAt: "2026-11-22T16:10:00.000Z",
   },
   {
@@ -60,10 +76,19 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "In Lecture Hall LH-204, the wall-mounted HDMI input port connected to the projector is loose and shows 'No Signal' unless someone holds the cable upright throughout the lecture.",
     status: "Resolved",
     urgency: "Medium",
+    assignedDepartment: "Campus Maintenance & AV",
+    slaDeadline: "2026-11-27T17:00:00.000Z",
     createdAt: "2026-11-23T10:05:00.000Z",
     resolvedAt: "2026-11-26T15:30:00.000Z",
+    actionTaken: "Maintenance replaced wall-plate HDMI coupler in LH-204 and tested with 2 laptops.",
     adminNotes:
       "Maintenance replaced the wall-plate HDMI coupler on Nov 26; signal verified.",
+    studentFeedback: {
+      rating: 5,
+      comment: "Tested in morning lecture; HDMI connection is firm and signal stayed stable.",
+      actuallyResolved: true,
+      submittedAt: "2026-11-27T09:15:00.000Z",
+    },
   },
   {
     id: "C107",
@@ -104,10 +129,19 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "My Central Sector scholarship hostel stipend was delayed by nearly two months because the attendance sheet uploaded by the department did not match the format expected by the scholarship desk.",
     status: "Resolved",
     urgency: "Medium",
+    assignedDepartment: "Scholarship Cell",
+    slaDeadline: "2026-11-30T17:00:00.000Z",
     createdAt: "2026-11-27T12:15:00.000Z",
     resolvedAt: "2026-11-29T16:45:00.000Z",
+    actionTaken: "Department re-uploaded standardized attendance CSV; stipend batch cleared.",
     adminNotes:
       "Updated attendance CSV uploaded and verified; stipend batch released.",
+    studentFeedback: {
+      rating: 4,
+      comment: "Portal status changed to Approved after attendance sheet re-upload.",
+      actuallyResolved: true,
+      submittedAt: "2026-11-30T09:00:00.000Z",
+    },
   },
   {
     id: "C111",
@@ -117,6 +151,8 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "Operating Systems lab session on Thursdays is scheduled at the exact same time as the mandatory Data Structures tutorial for Section B, forcing students to miss attendance in one course every week.",
     status: "Open",
     urgency: "High",
+    assignedDepartment: "Academic Dept / HOD",
+    slaDeadline: "2026-11-22T17:00:00.000Z",
     createdAt: "2026-11-12T10:10:00.000Z",
   },
   {
@@ -127,6 +163,8 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "Internal evaluation rubrics and assignment grading feedback for Software Engineering (CS-302) have not been shared on the LMS even two weeks after mid-semester exams concluded.",
     status: "Investigating",
     urgency: "Medium",
+    assignedDepartment: "Academic Dept / HOD",
+    slaDeadline: "2026-12-02T17:00:00.000Z",
     createdAt: "2026-11-13T11:45:00.000Z",
     adminNotes:
       "Department coordinator requested faculty rubric upload by Dec 2.",
@@ -138,6 +176,8 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "Campus student portal SSO login keeps throwing an 'Invalid Session Token' error every morning between 9:00 AM and 10:30 AM when students try to mark attendance or download notices.",
     status: "Open",
     urgency: "High",
+    assignedDepartment: "IT & Student Services",
+    slaDeadline: "2026-11-23T17:00:00.000Z",
     createdAt: "2026-11-14T09:05:00.000Z",
   },
   {
@@ -148,6 +188,8 @@ export const DEMO_COMPLAINTS: Complaint[] = [
       "My Physics Lab internal marks are showing as 'AB' (Absent) on the semester grade preview even though I signed the lab attendance register and submitted my journal on Nov 5.",
     status: "Investigating",
     urgency: "High",
+    assignedDepartment: "Examination Cell",
+    slaDeadline: "2026-12-01T17:00:00.000Z",
     createdAt: "2026-11-14T14:30:00.000Z",
     adminNotes: "Exam cell cross-checking physical lab attendance sheet.",
   },
@@ -158,8 +200,18 @@ export const DEMO_COMPLAINTS: Complaint[] = [
     description:
       "Hostel mess advance refund of Rs. 3,200 approved for final-year graduates in September has still not been credited or reflected on the student ledger.",
     status: "Open",
-    urgency: "Medium",
+    urgency: "High",
+    priorityReason: "Reopened by student after prior ledger closure failed to credit refund.",
+    assignedDepartment: "Accounts & Fee Cell",
+    slaDeadline: "2026-11-28T17:00:00.000Z",
     createdAt: "2026-11-15T08:50:00.000Z",
+    studentFeedback: {
+      rating: 2,
+      comment: "Previously marked closed on ledger, but Rs. 3,200 refund has still not been credited.",
+      actuallyResolved: false,
+      submittedAt: "2026-11-26T10:20:00.000Z",
+      reopened: true,
+    },
   },
   {
     id: "C116",
@@ -388,8 +440,12 @@ export const DEMO_COMPLAINTS: Complaint[] = [
     description:
       "Campus Hostel Block A backup generator failed to auto-switch during Tuesday night's power outage, leaving corridors dark for 40 minutes.",
     status: "Investigating",
-    urgency: "High",
+    urgency: "Critical",
+    priorityReason: "Critical safety impact: backup lighting outage across hostel corridors.",
+    assignedDepartment: "Campus Maintenance & AV",
+    slaDeadline: "2026-11-28T17:00:00.000Z",
     createdAt: "2026-11-26T08:15:00.000Z",
+    actionTaken: "Electrical team inspecting ATS relay switch and battery bank.",
     adminNotes: "Electrical maintenance testing ATS relay switch.",
   },
   {

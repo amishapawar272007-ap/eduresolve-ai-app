@@ -124,7 +124,7 @@ export function formatGeminiError(err: unknown): {
   message: string;
 } {
   const rawMessage =
-    err instanceof Error ? err.message : "Unexpected Gemini AI error.";
+    err instanceof Error ? err.message : "Unexpected Gemini AI issue.";
   const upper = rawMessage.toUpperCase();
 
   if (
@@ -135,14 +135,14 @@ export function formatGeminiError(err: unknown): {
     return {
       status: 403,
       message:
-        "Gemini API key was rejected or lacks permission. Please verify your GEMINI_API_KEY in Settings > Secrets.",
+        "The AI assistant couldn't connect right now because the Gemini key isn't active. Your complaint is safely saved — please check Settings > Secrets when ready.",
     };
   }
   if (upper.includes("RESOURCE_EXHAUSTED") || upper.includes("429")) {
     return {
       status: 429,
       message:
-        "Gemini API rate limit reached. Please wait a few seconds and click Retry.",
+        "Gemini AI is taking a short breather after many requests. Your complaint is safely saved — please wait a few seconds and click Try Again.",
     };
   }
   if (
@@ -153,17 +153,19 @@ export function formatGeminiError(err: unknown): {
     return {
       status: 503,
       message:
-        "Gemini AI servers are temporarily busy due to high demand. Please wait a few seconds and try analysing this complaint again.",
+        "Gemini AI is a little busy right now due to high demand. Don't worry, your complaint is safely saved — please wait a few seconds and try again.",
     };
   }
   if (upper.includes("NOT_FOUND") || upper.includes("404")) {
     return {
       status: 404,
-      message: `Configured Gemini model is unavailable. Ensure GEMINI_MODEL is set to a supported model such as ${DEFAULT_GEMINI_MODEL}.`,
+      message:
+        "The AI assistant couldn't reach the selected model right now. Please try again in a moment or verify GEMINI_MODEL in your settings.",
     };
   }
   return {
     status: 500,
-    message: `AI processing error: ${rawMessage}`,
+    message:
+      "Gemini AI couldn't finish the analysis right now. Your complaint is safely saved — please wait a moment and try again.",
   };
 }

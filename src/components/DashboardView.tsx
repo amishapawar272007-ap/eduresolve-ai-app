@@ -3,35 +3,63 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRight,
+  BarChart3,
   Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
+  Info,
+  Loader2,
+  Mail,
+  MapPin,
+  Radar,
+  RotateCcw,
   Search,
   Share2,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   COMPLAINT_CATEGORIES,
   COMPLAINT_STATUSES,
+  URGENCY_LEVELS,
   type Complaint,
   type ComplaintCategory,
   type ComplaintGroup,
   type ComplaintStatus,
+  type UrgencyLevel,
 } from "../types/grievance";
 import {
   buildTabUrl,
+  copyTextToClipboard,
+  downloadTextFile,
+  formatComplaintsCsv,
   formatWorkspaceSummary,
   needsVerificationCheck,
   shareOrCopyContent,
+  type TabId,
 } from "../lib/share";
+import {
+  computeEarlyWarningRadar,
+  computeTopLocationHotspots,
+  evaluateComplaintSla,
+  extractLocationsFromComplaint,
+  getEscalationLadderInfo,
+  hasStudentDistressFlag,
+  resolveDepartmentLabel,
+} from "../lib/analytics";
+import TrackComplaintBox from "./TrackComplaintBox";
 
 interface DashboardViewProps {
   complaints: Complaint[];
   groups: ComplaintGroup[];
-  onNavigate: (
-    tab: "dashboard" | "submit" | "analysis" | "groups" | "insights"
-  ) => void;
+  escalationFilterSignal?: number;
+  onNavigate: (tab: TabId) => void;
   onSelectForAnalysis: (complaintId: string) => void;
+  onDraftReply: (complaintId: string) => Promise<void>;
+  onRefreshComplaints?: () => void;
+  draftingComplaintId: string | null;
   onLoadDemo: () => void;
   isResetting: boolean;
   onOpenSharePreview: (title: string, text: string) => void;
@@ -45,6 +73,22 @@ const CATEGORY_BAR_COLOR: Record<ComplaintCategory, string> = {
   Faculty: "bg-slate-500",
   Other: "bg-slate-400",
 };
+
+function getWeekStartKey(isoDate: string): { key: string; label: string } {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return { key: "unknown", label: "Unknown" };
+  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = utc.getUTCDay();
+  const diffToMonday = (day + 6) % 7;
+  utc.setUTCDate(utc.getUTCDate() - diffToMonday);
+  const key = utc.toISOString().slice(0, 10);
+  const label = utc.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return { key, label };
+}
 
 function formatAverageResolutionTime(complaints: Complaint[]): {
   value: string;
@@ -83,8 +127,12 @@ function formatAverageResolutionTime(complaints: Complaint[]): {
 export default function DashboardView({
   complaints,
   groups,
+  escalationFilterSignal = 0,
   onNavigate,
   onSelectForAnalysis,
+  onDraftReply,
+  onRefreshComplaints,
+  draftingComplaintId,
   onLoadDemo,
   isResetting,
   onOpenSharePreview,
@@ -96,7 +144,38 @@ export default function DashboardView({
   const [categoryFilter, setCategoryFilter] = useState<
     "All" | ComplaintCategory
   >("All");
+  const [priorityFilter, setPriorityFilter] = useState<"All" | UrgencyLevel>(
+    "All"
+  );
+  const [escalationOnly, setEscalationOnly] = useState(false);
+  const [locationFilter, setLocationFilter] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+  const [copiedEscalationId, setCopiedEscalationId] = useState<string | null>(
+    null
+  );
+
+  React.useEffect(() => {
+    if (escalationFilterSignal > 0) {
+      setEscalationOnly(true);
+      setStatusFilter("All");
+      document
+        .getElementById("grievance-registry")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [escalationFilterSignal]);
+
+  const handleExportCsv = () => {
+    const csv = formatComplaintsCsv(
+      complaints,
+      evaluateComplaintSla,
+      resolveDepartmentLabel
+    );
+    downloadTextFile(
+      `eduresolve-complaints-${new Date().toISOString().slice(0, 10)}.csv`,
+      csv,
+      "text/csv;charset=utf-8"
+    );
+  };
 
   const handleShareOverview = async () => {
     const result = await shareOrCopyContent({
@@ -147,6 +226,43 @@ export default function DashboardView({
     )[0];
   }, [groups]);
 
+  const weeklyTrend = useMemo(() => {
+    const buckets = new Map<
+      string,
+      { key: string; label: string; total: number; repeat: number }
+    >();
+    for (const c of complaints) {
+      const { key, label } = getWeekStartKey(c.createdAt);
+      if (key === "unknown") continue;
+      const existing = buckets.get(key) ?? { key, label, total: 0, repeat: 0 };
+      existing.total += 1;
+      if (repeatedComplaintIds.has(c.id)) {
+        existing.repeat += 1;
+      }
+      buckets.set(key, existing);
+    }
+    return Array.from(buckets.values()).sort((a, b) =>
+      a.key.localeCompare(b.key)
+    );
+  }, [complaints, repeatedComplaintIds]);
+
+  const departmentWorkload = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of complaints) {
+      if (c.status === "Resolved") continue;
+      const dept = resolveDepartmentLabel(c);
+      counts.set(dept, (counts.get(dept) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([department, count]) => ({ department, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [complaints]);
+
+  const maxDeptCount = Math.max(
+    1,
+    ...departmentWorkload.map((item) => item.count)
+  );
+
   const categoryCounts = useMemo(
     () =>
       COMPLAINT_CATEGORIES.map((category) => ({
@@ -161,29 +277,92 @@ export default function DashboardView({
     ...categoryCounts.map((item) => item.count)
   );
 
+  const earlyWarnings = useMemo(
+    () => computeEarlyWarningRadar(complaints, groups),
+    [complaints, groups]
+  );
+
+  const topHotspots = useMemo(
+    () => computeTopLocationHotspots(complaints, 5),
+    [complaints]
+  );
+
+  const handleSelectHotspot = (location: string) => {
+    const next = locationFilter === location ? null : location;
+    setLocationFilter(next);
+    if (next && typeof document !== "undefined") {
+      document
+        .getElementById("grievance-registry")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const overdueOrNeedsEscalationCount = useMemo(
+    () =>
+      complaints.filter((c) => {
+        const sla = evaluateComplaintSla(c);
+        return sla.deadlineStatus === "Overdue" || sla.needsEscalation || c.escalated;
+      }).length,
+    [complaints]
+  );
+
+  const hasSampleDemoRecords = useMemo(
+    () => complaints.some((c) => /^C1[0-3]\d$|^C140$/.test(c.id)),
+    [complaints]
+  );
+
   const filteredComplaints = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...complaints]
-      .sort(
-        (a, b) =>
+      .sort((a, b) => {
+        const aDistress = hasStudentDistressFlag(a.description) ? 1 : 0;
+        const bDistress = hasStudentDistressFlag(b.description) ? 1 : 0;
+        if (aDistress !== bDistress) return bDistress - aDistress;
+        return (
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      )
+        );
+      })
       .filter((c) => {
         if (statusFilter !== "All" && c.status !== statusFilter) return false;
         if (categoryFilter !== "All" && c.category !== categoryFilter)
           return false;
+        if (priorityFilter !== "All" && c.urgency !== priorityFilter)
+          return false;
+        if (escalationOnly) {
+          const sla = evaluateComplaintSla(c);
+          if (
+            sla.deadlineStatus !== "Overdue" &&
+            !sla.needsEscalation &&
+            !c.escalated
+          ) {
+            return false;
+          }
+        }
+        if (
+          locationFilter &&
+          !extractLocationsFromComplaint(c.description).includes(locationFilter)
+        ) {
+          return false;
+        }
         if (
           q &&
           !c.id.toLowerCase().includes(q) &&
           !c.description.toLowerCase().includes(q) &&
-          !c.category.toLowerCase().includes(q) &&
-          !(c.studentName ?? "").toLowerCase().includes(q)
+          !c.category.toLowerCase().includes(q)
         ) {
           return false;
         }
         return true;
       });
-  }, [complaints, searchQuery, statusFilter, categoryFilter]);
+  }, [
+    complaints,
+    searchQuery,
+    statusFilter,
+    categoryFilter,
+    priorityFilter,
+    escalationOnly,
+    locationFilter,
+  ]);
 
   const statusTextClass = (status: ComplaintStatus) => {
     if (status === "Resolved") return "text-emerald-700";
@@ -192,44 +371,104 @@ export default function DashboardView({
   };
 
   const urgencyTextClass = (urgency: Complaint["urgency"]) => {
-    if (urgency === "High") return "text-rose-700";
+    if (urgency === "Critical") return "text-rose-800 font-bold";
+    if (urgency === "High") return "text-rose-700 font-semibold";
     if (urgency === "Medium") return "text-amber-700";
     return "text-slate-600";
   };
 
+  const chartWidth = 480;
+  const chartHeight = 190;
+  const padLeft = 34;
+  const padRight = 22;
+  const padTop = 18;
+  const padBottom = 30;
+  const plotW = chartWidth - padLeft - padRight;
+  const plotH = chartHeight - padTop - padBottom;
+  const maxWeeklyVal = Math.max(
+    4,
+    ...weeklyTrend.map((w) => w.total)
+  );
+  const yTicks = [0, Math.ceil(maxWeeklyVal / 2), maxWeeklyVal];
+
+  const getWeekX = (index: number) => {
+    if (weeklyTrend.length <= 1) return padLeft + plotW / 2;
+    return padLeft + (index / (weeklyTrend.length - 1)) * plotW;
+  };
+  const getWeekY = (val: number) =>
+    padTop + plotH - (val / maxWeeklyVal) * plotH;
+
+  const totalPolyline = weeklyTrend
+    .map((w, i) => `${getWeekX(i)},${getWeekY(w.total)}`)
+    .join(" ");
+  const repeatPolyline = weeklyTrend
+    .map((w, i) => `${getWeekX(i)},${getWeekY(w.repeat)}`)
+    .join(" ");
+
   return (
     <div className="space-y-6">
+      {hasSampleDemoRecords && (
+        <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-700 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5 sm:items-center">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-navy-700 sm:mt-0" />
+            <span>
+              <strong>Sample / Demo Dataset Notice:</strong> Records{" "}
+              <span className="font-mono font-semibold">C101–C140</span> are
+              synthetic campus demonstration examples (not real student data).
+              New submissions (<span className="font-mono">C141+</span>) save
+              persistently alongside them.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("analytics")}
+            className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-navy-800 hover:underline whitespace-nowrap cursor-pointer"
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            Department Analytics
+          </button>
+        </div>
+      )}
+
       {/* Intro Header & Core KPI Strip */}
       <section className="rounded-xl border border-slate-200 bg-white p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl">
             <p className="text-xs font-medium text-navy-700">
-              Campus Grievance Intelligence
+              Campus Grievance Intelligence &amp; Prevention Platform
             </p>
             <h2 className="mt-1 text-2xl font-bold tracking-tight text-navy-900 text-balance">
               Grievance Operations &amp; Pattern Overview
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
-              Track student submissions, spot recurring symptom clusters,
-              generate evidence-grounded root-cause hypotheses with Gemini AI,
-              and plan preventive campus workflows.
+              Track student submissions, monitor SLA deadlines and escalations,
+              detect semantic duplicates, generate evidence-grounded hypotheses
+              with Gemini AI, and verify resolution outcomes.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
             <button
               type="button"
               onClick={() => void handleShareOverview()}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
               {shareCopied ? (
                 <>
-                  <Check className="h-4 w-4 text-emerald-600" />
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
                   Copied
                 </>
               ) : (
                 <>
-                  <Share2 className="h-4 w-4" />
-                  Share Overview
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
                 </>
               )}
             </button>
@@ -237,17 +476,17 @@ export default function DashboardView({
               type="button"
               onClick={onLoadDemo}
               disabled={isResetting}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {isResetting ? "Resetting..." : "Reset Demo Data"}
+              {isResetting ? "Resetting..." : "Reset Sample Data"}
             </button>
             <button
               type="button"
               onClick={() => onNavigate("submit")}
-              className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               Submit Complaint
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -361,6 +600,308 @@ export default function DashboardView({
               No recurring clusters yet
             </p>
           )}
+        </section>
+      </div>
+
+      {/* Privacy-Safe Student Tracking Lookup */}
+      <TrackComplaintBox
+        complaints={complaints}
+        compact
+        onFeedbackRecorded={onRefreshComplaints}
+      />
+
+      {/* Early Warning Radar + Top 5 Location Hotspots */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
+        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-6">
+          <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-2">
+              <Radar className="h-4 w-4 text-amber-600" />
+              <div>
+                <h3 className="text-base font-semibold text-navy-900">
+                  Early Warning Radar
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Categories rising week-over-week before becoming full groups
+                </p>
+              </div>
+            </div>
+            <span className="font-mono text-xs font-semibold text-amber-700 tabular-nums shrink-0">
+              {earlyWarnings.length} rising
+            </span>
+          </div>
+
+          <div className="mt-3 divide-y divide-slate-100">
+            {earlyWarnings.length === 0 ? (
+              <p className="py-6 text-xs text-slate-500">
+                No categories show a sudden week-over-week spike right now.
+              </p>
+            ) : (
+              earlyWarnings.map((item) => (
+                <div
+                  key={item.category}
+                  className="flex flex-col gap-1.5 py-3 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCategoryFilter(item.category);
+                          document
+                            .getElementById("grievance-registry")
+                            ?.scrollIntoView({ behavior: "smooth" });
+                        }}
+                        className="font-semibold text-navy-900 hover:underline cursor-pointer"
+                      >
+                        {item.category}
+                      </button>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-amber-700">
+                        Watch closely
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      {item.reason}
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-navy-800 tabular-nums shrink-0">
+                    {item.previousWeekCount} → {item.currentWeekCount}/wk
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-6">
+          <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-navy-700" />
+              <div>
+                <h3 className="text-base font-semibold text-navy-900">
+                  Top 5 Hotspots
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Rooms, buildings, or desks extracted from reports — click to
+                  filter
+                </p>
+              </div>
+            </div>
+            {locationFilter && (
+              <button
+                type="button"
+                onClick={() => setLocationFilter(null)}
+                className="text-xs font-semibold text-navy-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Clear hotspot
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 divide-y divide-slate-100">
+            {topHotspots.length === 0 ? (
+              <p className="py-6 text-xs text-slate-500">
+                No room or campus desk names detected in complaints yet.
+              </p>
+            ) : (
+              topHotspots.map((spot, idx) => {
+                const isSelected = locationFilter === spot.location;
+                return (
+                  <button
+                    key={spot.location}
+                    type="button"
+                    onClick={() => handleSelectHotspot(spot.location)}
+                    className={`flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2.5 text-left transition cursor-pointer ${
+                      isSelected
+                        ? "bg-navy-50 text-navy-900"
+                        : "hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums w-5">
+                        0{idx + 1}
+                      </span>
+                      <span className="truncate text-sm font-semibold text-navy-900">
+                        {spot.location}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums shrink-0">
+                      <span className="text-amber-700 font-medium">
+                        {spot.openCount} open
+                      </span>
+                      <span className="font-semibold text-navy-900">
+                        {spot.count} total
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Weekly Trend Line Chart + Department Workload Bar Chart */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
+        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-7 flex flex-col justify-between">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-base font-semibold text-navy-900">
+                Weekly Complaint Trend
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                All logged complaints vs. repeat-cluster complaints per week
+              </p>
+            </div>
+            <div className="flex items-center gap-4 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-navy-900">
+                <span className="h-2.5 w-2.5 rounded-xs bg-navy-900" />
+                Total
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-amber-700">
+                <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
+                Repeat
+              </span>
+            </div>
+          </div>
+
+          {weeklyTrend.length === 0 ? (
+            <p className="py-10 text-center text-xs text-slate-500">
+              No dated complaints available yet for weekly trend plotting.
+            </p>
+          ) : (
+            <div className="mt-4">
+              <svg
+                viewBox={`0 0 ${chartWidth} ${chartHeight}`}
+                className="h-48 w-full overflow-visible"
+                role="img"
+                aria-label="Weekly complaints and repeat complaints line chart"
+              >
+                {yTicks.map((tick) => {
+                  const y = getWeekY(tick);
+                  return (
+                    <g key={tick}>
+                      <line
+                        x1={padLeft}
+                        x2={chartWidth - padRight}
+                        y1={y}
+                        y2={y}
+                        stroke="#e2e8f0"
+                        strokeDasharray={tick === 0 ? undefined : "3 3"}
+                      />
+                      <text
+                        x={padLeft - 8}
+                        y={y + 4}
+                        textAnchor="end"
+                        className="fill-slate-400 font-mono text-[10px]"
+                      >
+                        {tick}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {weeklyTrend.length > 1 && (
+                  <>
+                    <polyline
+                      fill="none"
+                      stroke="#0f2447"
+                      strokeWidth="2.5"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={totalPolyline}
+                    />
+                    <polyline
+                      fill="none"
+                      stroke="#d97706"
+                      strokeWidth="2.5"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      points={repeatPolyline}
+                    />
+                  </>
+                )}
+
+                {weeklyTrend.map((w, i) => {
+                  const cx = getWeekX(i);
+                  const totalY = getWeekY(w.total);
+                  const repeatY = getWeekY(w.repeat);
+                  return (
+                    <g key={w.key}>
+                      <circle cx={cx} cy={totalY} r="4" fill="#0f2447">
+                        <title>{`Week of ${w.label}: ${w.total} total`}</title>
+                      </circle>
+                      <text
+                        x={cx}
+                        y={totalY - 9}
+                        textAnchor="middle"
+                        className="fill-navy-900 font-mono text-[10px] font-semibold"
+                      >
+                        {w.total}
+                      </text>
+                      <circle cx={cx} cy={repeatY} r="4" fill="#d97706">
+                        <title>{`Week of ${w.label}: ${w.repeat} repeat`}</title>
+                      </circle>
+                      <text
+                        x={cx}
+                        y={chartHeight - 8}
+                        textAnchor="middle"
+                        className="fill-slate-500 font-mono text-[10px]"
+                      >
+                        Wk {w.label}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-6 lg:col-span-5">
+          <div className="flex items-baseline justify-between border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-base font-semibold text-navy-900">
+                Open Complaints by Department
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Active unresolved workload per responsible office
+              </p>
+            </div>
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              {openCount} open
+            </span>
+          </div>
+
+          <div className="mt-4 space-y-3.5">
+            {departmentWorkload.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-500">
+                No open department workload right now.
+              </p>
+            ) : (
+              departmentWorkload.map(({ department, count }) => {
+                const pct = Math.round((count / maxDeptCount) * 100);
+                return (
+                  <div key={department} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-slate-700">
+                        {department}
+                      </span>
+                      <span className="font-mono font-semibold text-navy-900 tabular-nums shrink-0">
+                        {count}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-sm bg-slate-100">
+                      <div
+                        className="h-full rounded-sm bg-navy-700 transition-all duration-300"
+                        style={{ width: `${Math.max(pct, 6)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </section>
       </div>
 
@@ -482,28 +1023,45 @@ export default function DashboardView({
       </div>
 
       {/* Filterable Complaints Ledger */}
-      <section className="rounded-xl border border-slate-200 bg-white">
+      <section
+        id="grievance-registry"
+        className="rounded-xl border border-slate-200 bg-white"
+      >
         <div className="flex flex-col gap-4 border-b border-slate-200 p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h3 className="text-base font-semibold text-navy-900">
               Grievance Registry
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Search or filter complaints and open any entry in the Gemini AI
-              workspace
+              Search or filter anonymized complaints and open any entry in the
+              Gemini AI workspace
             </p>
+            {locationFilter && (
+              <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-navy-200 bg-navy-50 px-2.5 py-1 text-xs font-semibold text-navy-900">
+                <MapPin className="h-3.5 w-3.5 text-navy-700" />
+                <span>Hotspot filter: {locationFilter}</span>
+                <button
+                  type="button"
+                  onClick={() => setLocationFilter(null)}
+                  aria-label="Clear hotspot filter"
+                  className="rounded p-0.5 text-navy-700 hover:bg-navy-100 cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ID, keyword, or name..."
+                placeholder="Search ID, keyword, or location..."
                 aria-label="Search complaints"
-                className="w-56 rounded-lg border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-navy-700"
+                className="w-52 rounded-lg border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-navy-700"
               />
             </div>
 
@@ -513,7 +1071,7 @@ export default function DashboardView({
               onChange={(e) =>
                 setCategoryFilter(e.target.value as "All" | ComplaintCategory)
               }
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-navy-700"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-navy-700"
             >
               <option value="All">All Categories</option>
               {COMPLAINT_CATEGORIES.map((cat) => (
@@ -522,6 +1080,35 @@ export default function DashboardView({
                 </option>
               ))}
             </select>
+
+            <select
+              aria-label="Filter by priority"
+              value={priorityFilter}
+              onChange={(e) =>
+                setPriorityFilter(e.target.value as "All" | UrgencyLevel)
+              }
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-navy-700"
+            >
+              <option value="All">All Priorities</option>
+              {URGENCY_LEVELS.map((u) => (
+                <option key={u} value={u}>
+                  {u}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setEscalationOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                escalationOnly
+                  ? "border-rose-300 bg-rose-50 text-rose-800"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+              SLA / Escalate ({overdueOrNeedsEscalationCount})
+            </button>
 
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
               {(["All", ...COMPLAINT_STATUSES] as const).map((st) => (
@@ -553,6 +1140,9 @@ export default function DashboardView({
                 setSearchQuery("");
                 setStatusFilter("All");
                 setCategoryFilter("All");
+                setPriorityFilter("All");
+                setEscalationOnly(false);
+                setLocationFilter(null);
               }}
               className="mt-3 text-xs font-semibold text-navy-700 hover:underline cursor-pointer"
             >
@@ -563,6 +1153,9 @@ export default function DashboardView({
           <div className="divide-y divide-slate-100">
             {filteredComplaints.map((c) => {
               const needsCheck = needsVerificationCheck(c);
+              const sla = evaluateComplaintSla(c);
+              const escalationLadder = getEscalationLadderInfo(c);
+              const isDistressRisk = hasStudentDistressFlag(c.description);
               return (
                 <div
                   key={c.id}
@@ -573,6 +1166,14 @@ export default function DashboardView({
                       <span className="font-mono font-semibold text-navy-900">
                         {c.id}
                       </span>
+                      {isDistressRisk && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-900">
+                            Priority - student at risk
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="font-medium text-slate-700">
                         {c.category}
@@ -588,6 +1189,43 @@ export default function DashboardView({
                         )}
                         {c.status}
                       </span>
+                      <span aria-hidden="true">·</span>
+                      <span className={urgencyTextClass(c.urgency)}>
+                        {c.urgency} Priority
+                      </span>
+                      {escalationLadder && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold text-amber-900">
+                            {escalationLadder.badgeLabel}
+                          </span>
+                        </>
+                      )}
+                      {sla.deadlineStatus === "Overdue" && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800">
+                            Overdue {sla.daysOverdue}d
+                          </span>
+                        </>
+                      )}
+                      {c.escalated && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold text-rose-900">
+                            Escalated
+                          </span>
+                        </>
+                      )}
+                      {c.studentFeedback?.reopened && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-rose-700">
+                            <RotateCcw className="h-3 w-3" />
+                            Reopened by Student
+                          </span>
+                        </>
+                      )}
                       {needsCheck && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -598,15 +1236,9 @@ export default function DashboardView({
                         </>
                       )}
                       <span aria-hidden="true">·</span>
-                      <span
-                        className={`font-medium ${urgencyTextClass(c.urgency)}`}
-                      >
-                        {c.urgency} Urgency
-                      </span>
-                      <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                         <Clock className="h-3 w-3" />
-                        {new Date(c.createdAt).toLocaleDateString()}
+                        {sla.pendingDays}d pending
                       </span>
                       {c.aiAnalysis && (
                         <>
@@ -622,7 +1254,57 @@ export default function DashboardView({
                     </p>
                   </div>
 
-                  <div className="shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {escalationLadder && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyTextToClipboard(
+                            escalationLadder.escalationNote
+                          );
+                          if (ok) {
+                            setCopiedEscalationId(c.id);
+                            setTimeout(() => setCopiedEscalationId(null), 2200);
+                          } else {
+                            onOpenSharePreview(
+                              `Escalation Note — ${c.id}`,
+                              escalationLadder.escalationNote
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950 transition hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        {copiedEscalationId === c.id ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            Note Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            Copy Escalation
+                          </>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={draftingComplaintId === c.id}
+                      onClick={() => void onDraftReply(c.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-navy-800 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {draftingComplaintId === c.id ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Drafting...
+                        </>
+                      ) : (
+                        <>
+                          <Mail className="h-3.5 w-3.5" />
+                          Draft Reply
+                        </>
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={() => onSelectForAnalysis(c.id)}

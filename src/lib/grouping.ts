@@ -2,6 +2,7 @@ import type {
   Complaint,
   ComplaintCategory,
   ComplaintGroup,
+  RepeatRiskLevel,
   UrgencyLevel,
 } from "../types/grievance.ts";
 
@@ -200,9 +201,52 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 }
 
 function maxUrgency(complaints: Complaint[]): UrgencyLevel {
+  if (complaints.some((c) => c.urgency === "Critical")) return "Critical";
   if (complaints.some((c) => c.urgency === "High")) return "High";
   if (complaints.some((c) => c.urgency === "Medium")) return "Medium";
   return "Low";
+}
+
+function computeRepeatRisk(members: Complaint[]): {
+  repeatRisk: RepeatRiskLevel;
+  repeatRiskReason: string;
+} {
+  const timestamps = members
+    .map((m) => new Date(m.createdAt).getTime())
+    .filter((t) => !Number.isNaN(t));
+
+  let weeksSpan = 1;
+  if (timestamps.length >= 2) {
+    const minTs = Math.min(...timestamps);
+    const maxTs = Math.max(...timestamps);
+    const diffDays = Math.max(1, (maxTs - minTs) / (1000 * 60 * 60 * 24));
+    weeksSpan = Math.max(1, Math.ceil(diffDays / 7));
+  }
+
+  const unresolved = members.filter((m) => m.status !== "Resolved").length;
+  const hasHighUrgency = members.some(
+    (m) =>
+      m.status !== "Resolved" &&
+      (m.urgency === "High" || m.urgency === "Critical")
+  );
+
+  let repeatRisk: RepeatRiskLevel = "Low";
+  if (
+    members.length >= 5 ||
+    unresolved >= 4 ||
+    (unresolved >= 2 && hasHighUrgency)
+  ) {
+    repeatRisk = "High";
+  } else if (members.length >= 3 || unresolved >= 2) {
+    repeatRisk = "Medium";
+  }
+
+  const weekLabel = `${weeksSpan} ${weeksSpan === 1 ? "week" : "weeks"}`;
+  const unresolvedPart =
+    unresolved > 0 ? `${unresolved} still open` : "all resolved";
+  const repeatRiskReason = `${members.length} complaints in ${weekLabel} · ${unresolvedPart}`;
+
+  return { repeatRisk, repeatRiskReason };
 }
 
 function buildGroupFromMembers(
@@ -215,6 +259,8 @@ function buildGroupFromMembers(
   const categories = Array.from(
     new Set(members.map((m) => m.category))
   ) as ComplaintCategory[];
+  const { repeatRisk, repeatRiskReason } = computeRepeatRisk(members);
+
   return {
     id,
     title,
@@ -226,6 +272,8 @@ function buildGroupFromMembers(
       .length,
     resolvedCount: members.filter((m) => m.status === "Resolved").length,
     highestUrgency: maxUrgency(members),
+    repeatRisk,
+    repeatRiskReason,
     commonCauseVerified: false,
     epistemicNotice:
       "Pattern observed across similar symptoms. A shared root cause is NOT proven until verified through administrative or technical inspection.",

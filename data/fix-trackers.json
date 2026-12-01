@@ -1,0 +1,27 @@
+[
+  {
+    "id": "FIX-101",
+    "groupId": "GRP-EXAM-FEE",
+    "groupTitle": "Exam & Fee Payment Gateway Reconciliation Failures",
+    "actionTitle": "Deploy payment gateway timeout callback patch & ERP auto-reconcile job",
+    "markedDoneAt": "2026-11-21T10:00:00.000Z",
+    "keywords": [
+      "gateway",
+      "504",
+      "debited",
+      "fee unpaid"
+    ]
+  },
+  {
+    "id": "FIX-102",
+    "groupId": "GRP-HOSTEL-WATER-COOLER",
+    "groupTitle": "Workshop Water Cooler & Classroom Breaker Maintenance",
+    "actionTitle": "Preventive plumbing drain elbow & electrical MCB inspection across blocks",
+    "markedDoneAt": "2026-10-25T09:30:00.000Z",
+    "keywords": [
+      "water cooler",
+      "mcb breaker",
+      "filter cartridge"
+    ]
+  }
+]
