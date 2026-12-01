@@ -56,3 +56,16 @@ EduResolve AI helps colleges and institutions collect student grievances safely,
    npm run build
    npm start
    ```
+
+## Deploying on Vercel
+
+The Express backend runs as one Vercel serverless function (`api/index.js`, bundled from `server.ts`).
+
+1. Import the repo in Vercel (Framework: Vite; build command `npm run build`, output `dist`).
+2. Add these Environment Variables, then deploy:
+   - `GEMINI_API_KEY` – your Gemini API key
+   - `ADMIN_PASSCODE` – the Administrator passcode you choose (at least 6 characters)
+   - `GEMINI_MODEL` – optional; see `.env.example`
+3. After editing `server.ts` or anything in `src/lib`, run `npm run build:api` and commit the updated `api/index.js`.
+
+Note: serverless storage is temporary (`/tmp`), so submitted demo data may reset. Use **Reset Demo Data** to restore the seeded set.

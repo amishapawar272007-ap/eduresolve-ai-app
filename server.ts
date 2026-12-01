@@ -69,8 +69,16 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Per-boot fallback signing secret if SESSION_SECRET env var is omitted
+// On serverless hosts (e.g. Vercel) several instances serve requests, so the signing
+// secret must be identical everywhere: SESSION_SECRET, else derived from ADMIN_PASSCODE.
 const TOKEN_SECRET =
-  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString("hex");
+  process.env.SESSION_SECRET?.trim() ||
+  (process.env.ADMIN_PASSCODE?.trim()
+    ? crypto
+        .createHash("sha256")
+        .update(`eduresolve-session:${process.env.ADMIN_PASSCODE.trim()}`)
+        .digest("hex")
+    : crypto.randomBytes(32).toString("hex"));
 const activeAdminTokens = new Set<string>();
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -106,7 +114,7 @@ function issueAdminToken(): string {
 }
 
 function verifyAdminToken(token: string | undefined): boolean {
-  if (!token || !activeAdminTokens.has(token)) return false;
+  if (!token) return false;
   const parts = token.split(".");
   if (parts.length !== 2) return false;
   const [encoded, sig] = parts;
@@ -556,7 +564,7 @@ function buildFallbackReplyDraft(complaint: Complaint): StudentReplyDraft {
   };
 }
 
-async function startServer() {
+function createApp() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
@@ -1884,7 +1892,15 @@ async function startServer() {
     }
   });
 
-  // Frontend serving: Vite middleware in development, dist/ in production
+  return app;
+}
+
+export const app = createApp();
+export default app;
+
+// Local / AI Studio only: serve the frontend and listen on a port.
+// On Vercel the exported app runs as a serverless function (api/index.js) instead.
+async function startLocalServer() {
   const isProduction = process.env.NODE_ENV === "production";
   if (!isProduction) {
     const { createServer: createViteServer } = await import("vite");
@@ -1909,7 +1925,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error("Failed to start EduResolve AI server:", err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startLocalServer().catch((err) => {
+    console.error("Failed to start EduResolve AI server:", err);
+    process.exit(1);
+  });
+}
