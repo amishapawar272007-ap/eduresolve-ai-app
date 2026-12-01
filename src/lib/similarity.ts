@@ -51,31 +51,149 @@ const STOP_WORDS = new Set([
 const CONCEPT_CLUSTERS: Array<{ label: string; terms: string[] }> = [
   {
     label: "payment debit / timeout",
-    terms: ["debited", "debit", "timeout", "504", "gateway", "upi", "netbanking", "refund", "receipt", "unpaid", "payment", "reconcile", "reconciled", "double"],
+    terms: [
+      "debited",
+      "debit",
+      "timeout",
+      "504",
+      "gateway",
+      "upi",
+      "netbanking",
+      "refund",
+      "receipt",
+      "unpaid",
+      "payment",
+      "reconcile",
+      "reconciled",
+      "double",
+    ],
   },
   {
     label: "scholarship verification delay",
-    terms: ["scholarship", "stipend", "merit", "matric", "minority", "bonafide", "biometric", "renewal", "forwarded", "aicte", "pragati", "ebc", "desk"],
+    terms: [
+      "scholarship",
+      "stipend",
+      "merit",
+      "matric",
+      "minority",
+      "bonafide",
+      "biometric",
+      "renewal",
+      "forwarded",
+      "aicte",
+      "pragati",
+      "ebc",
+      "desk",
+    ],
   },
   {
     label: "classroom projector / AV failure",
-    terms: ["projector", "hdmi", "signal", "flickers", "temp", "lamp", "dim", "remote", "speakers", "static", "buzzing", "audio"],
+    terms: [
+      "projector",
+      "hdmi",
+      "signal",
+      "flickers",
+      "temp",
+      "lamp",
+      "dim",
+      "remote",
+      "speakers",
+      "static",
+      "buzzing",
+      "audio",
+    ],
   },
   {
-    label: "timetable / lab clash",
-    terms: ["timetable", "clash", "overlap", "lab", "batches", "merged", "workstations", "schedule"],
+    label: "timetable / lab / cancellation clash",
+    terms: [
+      "timetable",
+      "clash",
+      "overlap",
+      "lab",
+      "batches",
+      "merged",
+      "workstations",
+      "schedule",
+      "cancelled",
+      "cancellation",
+      "extra classes",
+    ],
   },
   {
-    label: "syllabus / grading rubric gap",
-    terms: ["syllabus", "rubrics", "evaluation", "grading", "guide", "marks", "covered", "internal"],
+    label: "syllabus / lecture notes / rubric gap",
+    terms: [
+      "syllabus",
+      "rubrics",
+      "evaluation",
+      "grading",
+      "guide",
+      "marks",
+      "covered",
+      "internal",
+      "lecture notes",
+      "slides",
+    ],
   },
   {
-    label: "portal / SSO / PDF access error",
-    terms: ["sso", "session", "token", "timeout", "mobile", "app", "pdf", "blank", "viewer", "login"],
+    label: "portal / SSO / LMS / email access error",
+    terms: [
+      "sso",
+      "session",
+      "token",
+      "timeout",
+      "mobile",
+      "app",
+      "pdf",
+      "blank",
+      "viewer",
+      "login",
+      "lms",
+      "moodle",
+      "e-mail",
+      "email",
+    ],
   },
   {
-    label: "hostel / campus utility failure",
-    terms: ["hostel", "wi-fi", "wifi", "access point", "generator", "power", "water", "cooler", "filter", "electricity"],
+    label: "hostel utility / mess / geyser / water cut",
+    terms: [
+      "hostel",
+      "water supply",
+      "geyser",
+      "geysers",
+      "hot water",
+      "mess",
+      "chapati",
+      "dining",
+      "allotment",
+      "generator",
+      "power",
+    ],
+  },
+  {
+    label: "campus Wi-Fi / DHCP connectivity drop",
+    terms: ["wi-fi", "wifi", "access point", "ssid", "dhcp", "disconnects", "packet"],
+  },
+  {
+    label: "library catalog / hours / e-resource login",
+    terms: [
+      "library",
+      "opac",
+      "textbooks",
+      "shelf",
+      "ieee",
+      "springer",
+      "e-resource",
+      "proxy",
+      "reading hall",
+    ],
+  },
+  {
+    label: "bus delay / transport route change",
+    terms: ["bus", "route", "pickup", "shuttle", "commuters", "stranded"],
+  },
+  {
+    label: "placement eligibility / exam clash",
+    terms: ["placement", "eligibility", "cgpa", "recruiter", "drive", "interview", "aptitude"],
   },
   {
     label: "hall ticket / exam seating",
@@ -129,13 +247,17 @@ function jaccard(a: Set<string>, b: Set<string>): number {
 
 /**
  * Deterministic smart duplicate & semantic similarity detector.
- * Rejects superficial matches (e.g., sharing only category or generic terms like "portal").
+ * Rejects superficial matches and isolates confidential Safety & Security complaints.
  */
 export function findSimilarComplaintsDeterministic(
-  target: Pick<Complaint, "id" | "category" | "description">,
+  target: Pick<Complaint, "id" | "category" | "description" | "confidential">,
   historicalComplaints: Complaint[],
   limit = 4
 ): SimilarComplaintMatch[] {
+  if (target.confidential || target.category === "Safety & Security") {
+    return [];
+  }
+
   const targetTokens = extractMeaningfulTokens(target.description);
   const targetBigrams = extractBigrams(target.description);
   const targetConcepts = new Set(getMatchedConcepts(target.description));
@@ -148,6 +270,9 @@ export function findSimilarComplaintsDeterministic(
 
   for (const candidate of historicalComplaints) {
     if (candidate.id === target.id) continue;
+    if (candidate.confidential || candidate.category === "Safety & Security") {
+      continue;
+    }
 
     const candTokens = extractMeaningfulTokens(candidate.description);
     const candBigrams = extractBigrams(candidate.description);
@@ -169,13 +294,11 @@ export function findSimilarComplaintsDeterministic(
       candTokens.has(t)
     );
 
-    // Anti-superficial-merge rule:
-    // Same category alone or 1-2 generic tokens without shared concept, bigram, or location is rejected.
     const hasSpecificOverlap =
       sharedConcepts.length > 0 ||
       sharedLocations.length > 0 ||
       bigramSim >= 0.08 ||
-      tokenSim >= 0.2;
+      tokenSim >= 0.22;
 
     if (!hasSpecificOverlap) continue;
 
@@ -185,7 +308,7 @@ export function findSimilarComplaintsDeterministic(
     if (candidate.category === target.category) rawScore += 8;
 
     const score = Math.min(99, Math.round(rawScore));
-    if (score < 24) continue;
+    if (score < 26) continue;
 
     const matchType: SimilarComplaintMatch["matchType"] =
       score >= 62
@@ -268,10 +391,6 @@ export function findSimilarComplaintsDeterministic(
     .map((s) => s.match);
 }
 
-/**
- * Deterministic initial Priority & Urgency detector used immediately on submission
- * before or alongside Gemini AI analysis (considers deadlines, impact, financial loss, and group breadth).
- */
 export function classifyPriorityDeterministic(
   description: string,
   category: Complaint["category"],
@@ -279,20 +398,32 @@ export function classifyPriorityDeterministic(
 ): { urgency: UrgencyLevel; priorityReason: string } {
   const lower = description.toLowerCase();
 
+  if (category === "Safety & Security") {
+    const isCriticalSafety =
+      /\b(dark|broken|unlocked|unmanned|cctv|intercom|assault|emergency|unsafe|threat)\b/i.test(
+        lower
+      );
+    return {
+      urgency: isCriticalSafety ? "Critical" : "High",
+      priorityReason:
+        "Confidential Safety & Security priority: routed directly to Grievance Coordinator for immediate inspection.",
+    };
+  }
+
   const hasSafetyOrOutage =
     /\b(generator|power outage|dark|shock|sparks|fire|emergency|medical|harassment|unsafe)\b/i.test(
       lower
     );
   const hasBlockedExamOrHallTicket =
-    /\b(hall ticket|admit card|exam tomorrow|exam in \d|locks my hall ticket|blocked from exam|tomorrow)\b/i.test(
+    /\b(hall ticket|admit card|exam tomorrow|exam in \d|locks my hall ticket|blocked from exam|tomorrow|quiz)\b/i.test(
       lower
     );
   const hasMultiStudentImpact =
-    /\b(entire class|multiple students|14 students|batches|everyone|all students|corridors)\b/i.test(
+    /\b(entire class|multiple students|14 students|60 hostel|18 students|batches|everyone|all students|corridors)\b/i.test(
       lower
     );
   const hasDeadlineOrDebit =
-    /\b(deadline|debited|504|timeout|late-fine|fine|6 weeks|28 days|months|blocked|stuck)\b/i.test(
+    /\b(deadline|debited|504|timeout|late-fine|fine|6 weeks|28 days|months|blocked|stuck|clash)\b/i.test(
       lower
     );
 
@@ -303,7 +434,7 @@ export function classifyPriorityDeterministic(
     return {
       urgency: "Critical",
       priorityReason:
-        "Critical priority: safety/infrastructure outage or immediate exam/hall-ticket access block with high student impact.",
+        "Critical priority: safety/infrastructure outage or immediate exam/hall-ticket/quiz access block with high student impact.",
     };
   }
 
@@ -318,12 +449,14 @@ export function classifyPriorityDeterministic(
     category === "Scholarship" ||
     category === "Examination" ||
     category === "Fees" ||
+    category === "Placement" ||
+    category === "Hostel" ||
     similarCount >= 1
   ) {
     return {
       urgency: "Medium",
       priorityReason:
-        "Medium priority: operational academic/service disruption without immediate emergency blackout.",
+        "Medium priority: operational academic/campus service disruption without immediate emergency blackout.",
     };
   }
 

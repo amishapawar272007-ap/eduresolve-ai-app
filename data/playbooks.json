@@ -1,0 +1,20 @@
+{
+  "Scholarship": [
+    true,
+    false,
+    false,
+    false
+  ],
+  "Fees": [
+    true,
+    true,
+    false,
+    false
+  ],
+  "Safety & Security": [
+    true,
+    false,
+    false,
+    false
+  ]
+}

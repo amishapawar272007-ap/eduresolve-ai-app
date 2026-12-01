@@ -5,7 +5,13 @@ export const COMPLAINT_CATEGORIES = [
   "Examination",
   "Fees",
   "Infrastructure",
-  "Faculty",
+  "Hostel",
+  "Library",
+  "Wi-Fi / IT",
+  "Transport",
+  "Placement",
+  "Faculty / Timetable",
+  "Safety & Security",
   "Other",
 ] as const;
 
@@ -77,6 +83,15 @@ export const FiveWhysStepSchema = z.object({
 
 export type FiveWhysStep = z.infer<typeof FiveWhysStepSchema>;
 
+export const LinkedProblemsChainSchema = z.object({
+  chainTitle: z.string(),
+  steps: z.array(z.string()).min(2).max(5),
+  isHypothesis: z.boolean().default(true),
+  note: z.string().optional(),
+});
+
+export type LinkedProblemsChain = z.infer<typeof LinkedProblemsChainSchema>;
+
 export const GrievanceAnalysisSchema = z.object({
   summary: z.string(),
   category: z.enum(COMPLAINT_CATEGORIES),
@@ -87,6 +102,7 @@ export const GrievanceAnalysisSchema = z.object({
   similarPreviousComplaints: z.array(SimilarComplaintMatchSchema),
   possibleRootCauses: z.array(PossibleRootCauseSchema),
   fiveWhysChain: z.array(FiveWhysStepSchema).max(5).optional(),
+  linkedProblemsChain: LinkedProblemsChainSchema.optional(),
   confidenceLevel: ConfidenceLevelSchema,
   confidenceExplanation: z.string(),
   recommendedImmediateAction: z.string(),
@@ -145,6 +161,7 @@ export interface Complaint {
   urgency: UrgencyLevel;
   priorityReason?: string;
   assignedDepartment?: string;
+  confidential?: boolean;
   slaDeadline?: string;
   escalated?: boolean;
   escalatedAt?: string;
@@ -182,6 +199,7 @@ export interface ComplaintGroup {
   highestUrgency: UrgencyLevel;
   repeatRisk: RepeatRiskLevel;
   repeatRiskReason: string;
+  estimatedStudentsAffected: number;
   commonCauseVerified: false;
   epistemicNotice: string;
   recommendedVerificationSteps: string[];
@@ -201,6 +219,7 @@ export const GroupIntelligenceReportSchema = z.object({
   groupId: z.string(),
   observedFacts: z.array(z.string()),
   fiveWhysChain: z.array(FiveWhysStepSchema).max(5),
+  linkedProblemsChain: LinkedProblemsChainSchema.optional(),
   possibleRootCauses: z.array(PossibleRootCauseSchema),
   missingInformation: z.array(z.string()),
   recurrenceRisk: z.object({
@@ -245,3 +264,6 @@ export const AuditReportSchema = z.object({
 
 export type AuditFinding = z.infer<typeof AuditFindingSchema>;
 export type AuditReport = z.infer<typeof AuditReportSchema>;
+
+export type PlaybookProgressMap = Record<string, boolean[]>;
+

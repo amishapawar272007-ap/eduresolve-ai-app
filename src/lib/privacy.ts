@@ -6,7 +6,11 @@ export interface SensitiveDataWarning {
 const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   {
     label: "Password or PIN reference",
-    regex: /\b(password|passcode|pin\s*(?:is|:|=)|otp\s*(?:is|:|=))\b/i,
+    regex: /\b(password|passcode|pin\s*(?:is|:|=)|otp\s*(?:is|:|=|\d{4,8}))\b/i,
+  },
+  {
+    label: "OTP code reference",
+    regex: /\b\d{4,8}\s*(?:is\s+my\s+)?otp\b/i,
   },
   {
     label: "13–19 digit card-like number",
@@ -22,10 +26,22 @@ const SENSITIVE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
   },
 ];
 
+/**
+ * Strips safe institutional/payment reference tokens (e.g., TXN-88412, ORD-202611,
+ * UTR-994012345678, REF-44210) so legitimate receipt references never trigger false blocks.
+ */
+function stripAllowedReferenceIds(text: string): string {
+  return text.replace(
+    /\b(?:TXN|ORD|ORDER|REF|UTR|RCPT|REC|CHALLAN|TICKET|INV)[-\s#:]*[A-Z0-9-]{4,24}\b/gi,
+    " [REF_ID] "
+  );
+}
+
 export function detectSensitiveInput(text: string): SensitiveDataWarning {
+  const scrubbedForCheck = stripAllowedReferenceIds(text);
   const reasons: string[] = [];
   for (const rule of SENSITIVE_PATTERNS) {
-    if (rule.regex.test(text)) {
+    if (rule.regex.test(scrubbedForCheck)) {
       reasons.push(rule.label);
     }
   }
@@ -36,8 +52,8 @@ export function detectSensitiveInput(text: string): SensitiveDataWarning {
 }
 
 /**
- * Sanitizes untrusted user text before embedding it inside XML-delimited
- * prompt blocks so users cannot break out of delimiters or inject control chars.
+ * Sanitizes untrusted user text (preserving Unicode / Hindi Devanagari cleanly)
+ * before embedding inside XML-delimited prompt blocks.
  */
 export function sanitizeUntrustedText(raw: string, maxLength = 3000): string {
   const cleaned = raw

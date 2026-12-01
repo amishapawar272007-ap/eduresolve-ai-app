@@ -27,14 +27,16 @@ EPISTEMIC INTEGRITY & EVIDENCE RULES:
 8. For "fiveWhysChain":
    - Provide up to 5 concise step-by-step entries following: Step 1 ("Problem"), Step 2 ("Why 1 (Hypothesis)"), Step 3 ("Why 2 (Hypothesis)"), Step 4 ("Why 3 (Hypothesis)"), Step 5 ("Likely Root (Hypothesis)").
    - Set "isHypothesis": true on EVERY step and explicitly frame causes as unverified hypotheses, never proven facts.
-9. Be honest about uncertainty in "confidenceLevel" and "confidenceExplanation". Single self-reported complaints without technical/department logs usually warrant Low or Medium confidence for root causes.
+9. For "linkedProblemsChain" (optional):
+   - When one failure appears to trigger downstream campus issues (e.g., "Payment failure -> No receipt -> Hall ticket blocked"), include "chainTitle", 2 to 4 short "steps", "isHypothesis": true, and a brief "note" labelling it strictly as a hypothesis.
+10. Be honest about uncertainty in "confidenceLevel" and "confidenceExplanation". Single self-reported complaints without technical/department logs usually warrant Low or Medium confidence for root causes.
 
 PRIVACY & ANONYMIZATION RULES:
-10. NEVER include student names in summaries, facts, hypotheses, or recommendations. Refer to the submitter simply as "the student".
-11. NEVER request passwords, OTPs, PINs, CVVs, full bank account numbers, card numbers, Aadhaar/SSN, or sensitive personal identifiers inside "missingInformation" or recommendations.
+11. NEVER include student names in summaries, facts, hypotheses, or recommendations. Refer to the submitter simply as "the student".
+12. NEVER request passwords, OTPs, PINs, CVVs, full bank account numbers, card numbers, Aadhaar/SSN, or sensitive personal identifiers inside "missingInformation" or recommendations.
 
 OUTPUT FORMAT:
-12. Return strictly valid JSON conforming to the provided schema. Keep language clear, constructive, and easy to understand.
+13. Return strictly valid JSON conforming to the provided schema. Keep language clear, constructive, and easy to understand.
 `.trim();
 
 export function buildGrievanceAnalysisUserPrompt(
@@ -44,7 +46,12 @@ export function buildGrievanceAnalysisUserPrompt(
   const safeTargetText = sanitizeUntrustedText(targetComplaint.description);
 
   const contextLines = otherComplaints
-    .filter((c) => c.id !== targetComplaint.id)
+    .filter(
+      (c) =>
+        c.id !== targetComplaint.id &&
+        !c.confidential &&
+        c.category !== "Safety & Security"
+    )
     .slice(0, 40)
     .map((c) => {
       const safeDesc = sanitizeUntrustedText(c.description, 500);
@@ -82,6 +89,7 @@ CRITICAL RULES:
 3. Clearly distinguish:
    - "observedFacts": only directly stated operational facts from the reports.
    - "fiveWhysChain" (up to 5 steps): every causal link MUST be marked "isHypothesis": true.
+   - "linkedProblemsChain" (optional): if symptoms show one failure causing another (e.g., "Payment failure -> No receipt -> Hall ticket blocked"), include "chainTitle", 2-4 "steps", and "isHypothesis": true.
    - "possibleRootCauses": list multiple distinct hypotheses, each tagged with "causeType" ("Process" | "People" | "Technology" | "Policy"), "confidence" ("Low" | "Medium" | "High"), "supportingEvidence", "contradictoryEvidence", and "verificationNeeded".
 4. For "recurrenceRisk":
    - Assess "level" ("Low" | "Medium" | "High") from historical complaint frequency and resolution outcomes.

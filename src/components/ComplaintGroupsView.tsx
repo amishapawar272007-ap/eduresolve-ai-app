@@ -1,29 +1,39 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   Check,
   CheckCircle2,
+  ClipboardList,
   FileText,
   GitBranch,
   Layers,
+  Link2,
   Loader2,
+  Search,
   Share2,
   ShieldAlert,
   Sparkles,
+  Users,
   Wrench,
   XCircle,
 } from "lucide-react";
 import type {
   Complaint,
+  ComplaintCategory,
   ComplaintGroup,
+  FixTrackerRecord,
   GroupIntelligenceReport,
   HypothesisVerificationStatus,
 } from "../types/grievance";
 import {
+  buildLinkedProblemsChain,
+  evaluateFixTracker,
   resolveGroupPolicyGap,
   resolveRootCauseType,
+  searchComplaintsAndGroups,
 } from "../lib/analytics";
 import {
   buildTabUrl,
@@ -36,6 +46,7 @@ interface ComplaintGroupsViewProps {
   complaints: Complaint[];
   groups: ComplaintGroup[];
   groupReports: Record<string, GroupIntelligenceReport>;
+  fixTrackers?: FixTrackerRecord[];
   analyzingGroupId: string | null;
   groupAnalysisError: { groupId: string; message: string } | null;
   onRunGroupAnalysis: (groupId: string) => Promise<void>;
@@ -46,21 +57,31 @@ interface ComplaintGroupsViewProps {
   ) => Promise<void>;
   onSelectForAnalysis: (complaintId: string) => void;
   onOpenSharePreview: (title: string, text: string) => void;
+  onOpenPlaybook: (category: ComplaintCategory) => void;
 }
 
 export default function ComplaintGroupsView({
   complaints,
   groups,
   groupReports,
+  fixTrackers = [],
   analyzingGroupId,
   groupAnalysisError,
   onRunGroupAnalysis,
   onVerifyGroupHypothesis,
   onSelectForAnalysis,
   onOpenSharePreview,
+  onOpenPlaybook,
 }: ComplaintGroupsViewProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
   const complaintMap = new Map(complaints.map((c) => [c.id, c]));
+
+  const filteredGroups = useMemo(() => {
+    if (!searchQuery.trim()) return groups;
+    return searchComplaintsAndGroups(searchQuery, complaints, groups)
+      .matchingGroups;
+  }, [searchQuery, complaints, groups]);
 
   const handleShareAll = async () => {
     const result = await shareOrCopyContent({
@@ -130,6 +151,24 @@ export default function ComplaintGroupsView({
         </button>
       </div>
 
+      {/* Search by problem across groups */}
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder='Search groups by problem keyword (e.g., "Wi-Fi", "projector", "stipend", "hostel")...'
+            aria-label="Search repeated complaint groups"
+            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-navy-700"
+          />
+        </div>
+        <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+          Showing {filteredGroups.length} of {groups.length} groups
+        </span>
+      </div>
+
       {groups.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
           <Layers className="mx-auto h-9 w-9 text-slate-400" />
@@ -137,15 +176,46 @@ export default function ComplaintGroupsView({
             No Repeated Complaint Groups Yet
           </h3>
           <p className="mt-1 text-sm text-slate-500">
-            Load the demo dataset (C101–C140) or submit similar complaints to see
-            repeated pattern clusters.
+            Reset Demo Data or submit similar complaints to see repeated pattern
+            clusters.
           </p>
+        </div>
+      ) : filteredGroups.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+          <Search className="mx-auto h-8 w-8 text-slate-400" />
+          <h3 className="mt-3 text-base font-semibold text-navy-900">
+            No Groups Match &ldquo;{searchQuery.trim()}&rdquo;
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            Try searching another problem keyword such as &ldquo;Wi-Fi&rdquo;,
+            &ldquo;projector&rdquo;, &ldquo;geyser&rdquo;, or &ldquo;stipend&rdquo;.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSearchQuery("")}
+            className="mt-3 text-xs font-semibold text-navy-700 hover:underline cursor-pointer"
+          >
+            Clear search
+          </button>
         </div>
       ) : (
         <div className="space-y-6">
-          {groups.map((group) => {
+          {filteredGroups.map((group) => {
             const aiReport = groupReports[group.id];
             const policyGap = resolveGroupPolicyGap(group, aiReport);
+            const members = group.complaintIds
+              .map((id) => complaintMap.get(id))
+              .filter((c): c is Complaint => Boolean(c));
+            const linkedChain =
+              aiReport?.linkedProblemsChain ??
+              buildLinkedProblemsChain({ kind: "group", group, members });
+            const groupTracker = fixTrackers.find(
+              (t) => t.groupId === group.id
+            );
+            const trackerEval = groupTracker
+              ? evaluateFixTracker(groupTracker, complaints, groups)
+              : null;
+            const primaryCategory = group.categories[0] ?? "Other";
             const isRunningThis = analyzingGroupId === group.id;
             const errForThis =
               groupAnalysisError?.groupId === group.id
@@ -162,7 +232,7 @@ export default function ComplaintGroupsView({
             return (
               <section
                 key={group.id}
-                className="rounded-xl border border-slate-200 bg-white p-6"
+                className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6"
               >
                 <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-start lg:justify-between">
                   <div>
@@ -188,6 +258,23 @@ export default function ComplaintGroupsView({
                       >
                         Repeat Risk: {group.repeatRisk}
                       </span>
+                      <span className="inline-flex items-center gap-1 rounded border border-navy-200 bg-navy-50 px-2 py-0.5 font-semibold text-navy-900 whitespace-nowrap">
+                        <Users className="h-3.5 w-3.5 text-navy-700" />
+                        Estimated students affected: ~
+                        {group.estimatedStudentsAffected} (estimate)
+                      </span>
+                      {trackerEval && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-bold whitespace-nowrap ${
+                            trackerEval.status === "failed"
+                              ? "border-rose-200 bg-rose-50 text-rose-800"
+                              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          }`}
+                        >
+                          {trackerEval.label} · Before: {trackerEval.beforeCount}{" "}
+                          · After: {trackerEval.afterCount}
+                        </span>
+                      )}
                       <span className="text-slate-600 font-mono tabular-nums">
                         {group.repeatRiskReason}
                       </span>
@@ -207,6 +294,15 @@ export default function ComplaintGroupsView({
                         Res: {group.resolvedCount}
                       </span>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlaybook(primaryCategory)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 transition hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                    >
+                      <ClipboardList className="h-3.5 w-3.5 text-navy-700" />
+                      Playbook
+                    </button>
 
                     <button
                       type="button"
@@ -248,6 +344,33 @@ export default function ComplaintGroupsView({
                     </button>
                   </div>
                 </div>
+
+                {/* Linked Problems Chain (Hypothesis) */}
+                {linkedChain && (
+                  <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50/50 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-navy-900">
+                        <Link2 className="h-3.5 w-3.5 text-amber-700" />
+                        Linked Problems Chain: {linkedChain.chainTitle}
+                      </span>
+                      <span className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                        Hypothesis
+                      </span>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                      {linkedChain.steps.map((step, sIdx, arr) => (
+                        <React.Fragment key={sIdx}>
+                          <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-medium text-slate-800">
+                            {step}
+                          </span>
+                          {sIdx < arr.length - 1 && (
+                            <ArrowRight className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {errForThis && (
                   <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">

@@ -463,6 +463,13 @@ export default function SubmitComplaintView({
                     {createdComplaint.category} · Routed to{" "}
                     {createdComplaint.assignedDepartment || "Assigned Cell"}
                   </p>
+                  {(createdComplaint.confidential ||
+                    createdComplaint.category === "Safety & Security") && (
+                    <span className="mt-1.5 inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-900">
+                      Confidential · Direct to Grievance Coordinator (hidden from
+                      public views &amp; group clusters)
+                    </span>
+                  )}
                 </div>
               </div>
               <button
@@ -598,6 +605,17 @@ export default function SubmitComplaintView({
                 </option>
               ))}
             </select>
+            {category === "Safety & Security" && (
+              <div className="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                <span>
+                  <strong>Confidential Route:</strong> Safety &amp; Security
+                  reports skip normal clustering, are hidden from all public
+                  boards, and are routed directly to the{" "}
+                  <strong>Grievance Coordinator</strong>.
+                </span>
+              </div>
+            )}
           </div>
 
           <div>

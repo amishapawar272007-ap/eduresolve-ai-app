@@ -77,7 +77,8 @@ export default function YouSaidWeDidView({
             <ShieldCheck className="h-4 w-4 shrink-0 text-navy-700" />
             <span>
               Student privacy protected: zero personal identifiers or tracking
-              numbers appear on this public board.
+              numbers appear here, and confidential Safety &amp; Security cases
+              are always excluded.
             </span>
           </div>
 
@@ -92,7 +93,9 @@ export default function YouSaidWeDidView({
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-navy-700"
             >
               <option value="All">All Categories ({boardItems.length})</option>
-              {COMPLAINT_CATEGORIES.map((cat) => {
+              {COMPLAINT_CATEGORIES.filter(
+                (cat) => cat !== "Safety & Security"
+              ).map((cat) => {
                 const count = boardItems.filter(
                   (item) => item.category === cat
                 ).length;

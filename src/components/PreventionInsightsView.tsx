@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
   Clock,
   Download,
   FileText,
@@ -20,6 +21,7 @@ import {
   COMPLAINT_STATUSES,
   type AuditReport,
   type Complaint,
+  type ComplaintCategory,
   type ComplaintGroup,
   type ComplaintStatus,
   type FixTrackerRecord,
@@ -52,6 +54,7 @@ interface PreventionInsightsViewProps {
     groupId: string;
     groupTitle: string;
     actionTitle: string;
+    markedDoneAt?: string;
     keywords?: string[];
   }) => Promise<void>;
   onUpdateStatus: (
@@ -61,6 +64,7 @@ interface PreventionInsightsViewProps {
   ) => Promise<void>;
   onSelectForAnalysis: (id: string) => void;
   onOpenSharePreview: (title: string, text: string) => void;
+  onOpenPlaybook: (category: ComplaintCategory) => void;
 }
 
 const PREVENTIVE_WORKFLOW_GROUP_MAP: Record<
@@ -91,12 +95,16 @@ export default function PreventionInsightsView({
   onUpdateStatus,
   onSelectForAnalysis,
   onOpenSharePreview,
+  onOpenPlaybook,
 }: PreventionInsightsViewProps) {
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [markingFixKey, setMarkingFixKey] = useState<string | null>(null);
+  const [fixDateDraft, setFixDateDraft] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
   const [notesDraft, setNotesDraft] = useState<Record<string, string>>({});
   const [reportShared, setReportShared] = useState(false);
 
@@ -143,7 +151,10 @@ export default function PreventionInsightsView({
   ) => {
     setMarkingFixKey(key);
     try {
-      await onMarkFixDone(payload);
+      const markedDoneAt = fixDateDraft
+        ? new Date(`${fixDateDraft}T23:59:59.000Z`).toISOString()
+        : undefined;
+      await onMarkFixDone({ ...payload, markedDoneAt });
     } finally {
       setMarkingFixKey(null);
     }
@@ -605,8 +616,8 @@ export default function PreventionInsightsView({
       </div>
 
       {/* Fix Tracker (Recurrence Check) */}
-      <section className="print:hidden rounded-xl border border-slate-200 bg-white p-6">
-        <div className="flex flex-col gap-2 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <section className="print:hidden rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2 text-navy-900">
               <Activity className="h-4 w-4 text-navy-700" />
@@ -615,14 +626,24 @@ export default function PreventionInsightsView({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Tracks prevention actions marked &ldquo;Done&rdquo; — flags red
-              if matching complaints return, or green &ldquo;Fix holding&rdquo;
-              after 30 clean days
+              Mark a group&apos;s prevention action &ldquo;Done&rdquo; with a date — shows green &ldquo;Fix holding&rdquo; if no new matching complaints arrive, or red &ldquo;Repeat detected after fix&rdquo; if one does
             </p>
           </div>
-          <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
-            {evaluatedFixes.length} tracked
-          </span>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <span className="font-medium">Action Date:</span>
+              <input
+                type="date"
+                aria-label="Prevention action completion date"
+                value={fixDateDraft}
+                onChange={(e) => setFixDateDraft(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-mono text-slate-900"
+              />
+            </label>
+            <span className="font-mono text-xs text-slate-500 tabular-nums">
+              {evaluatedFixes.length} tracked
+            </span>
+          </div>
         </div>
 
         <div className="mt-3 divide-y divide-slate-100">
@@ -650,6 +671,20 @@ export default function PreventionInsightsView({
                     <span className="font-mono">
                       {new Date(tracker.markedDoneAt).toLocaleDateString()}
                     </span>{" "}
+                    · Before fix:{" "}
+                    <span className="font-mono font-semibold text-navy-900">
+                      {evaluation.beforeCount}
+                    </span>{" "}
+                    · After fix:{" "}
+                    <span
+                      className={`font-mono font-semibold ${
+                        evaluation.afterCount > 0
+                          ? "text-rose-700"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {evaluation.afterCount}
+                    </span>{" "}
                     · {evaluation.reason}
                   </p>
                 </div>
@@ -658,17 +693,12 @@ export default function PreventionInsightsView({
                   {evaluation.status === "failed" ? (
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-800 whitespace-nowrap">
                       <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
-                      Fix may have failed - repeat detected
+                      Repeat detected after fix
                     </span>
-                  ) : evaluation.status === "holding" ? (
+                  ) : (
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 whitespace-nowrap">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                       Fix holding
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-md border border-navy-200 bg-navy-50 px-2.5 py-1 text-xs font-semibold text-navy-800 whitespace-nowrap">
-                      <Clock className="h-3.5 w-3.5 text-navy-700" />
-                      Tracking fix (Day {evaluation.daysElapsed}/30)
                     </span>
                   )}
                 </div>
@@ -680,13 +710,13 @@ export default function PreventionInsightsView({
 
       {/* Recurring Problems & Preventive Actions */}
       <div className="print:hidden grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border border-slate-200 bg-white p-6">
+        <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
           <div className="flex items-center gap-2 text-navy-900">
             <AlertTriangle className="h-4 w-4 text-amber-600" />
             <h3 className="text-base font-bold">Recurring Campus Problems</h3>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Active pattern clusters ranked by unresolved report volume
+            Active pattern clusters ranked by unresolved report volume, with before/after fix tracking
           </p>
 
           <div className="mt-4 divide-y divide-slate-100">
@@ -700,6 +730,7 @@ export default function PreventionInsightsView({
                 const existing = evaluatedFixes.find(
                   (f) => f.tracker.groupId === g.id
                 );
+                const primaryCategory = g.categories[0] ?? "Other";
                 return (
                   <div key={g.id} className="py-4 first:pt-0 last:pb-0">
                     <div className="flex items-baseline justify-between gap-2">
@@ -713,29 +744,54 @@ export default function PreventionInsightsView({
                     <p className="mt-1 text-xs text-slate-600">
                       {g.patternSummary}
                     </p>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    {existing && (
+                      <p className="mt-1.5 font-mono text-[11px] text-slate-600">
+                        Before fix: {existing.evaluation.beforeCount} · After fix:{" "}
+                        {existing.evaluation.afterCount} ·{" "}
+                        <span
+                          className={
+                            existing.evaluation.status === "failed"
+                              ? "font-bold text-rose-700"
+                              : "font-bold text-emerald-700"
+                          }
+                        >
+                          {existing.evaluation.label}
+                        </span>
+                      </p>
+                    )}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                       <p className="font-mono text-xs text-navy-700">
                         IDs: {g.complaintIds.join(", ")}
                       </p>
-                      <button
-                        type="button"
-                        disabled={markingFixKey === key}
-                        onClick={() =>
-                          void handleMarkFixAction(key, {
-                            groupId: g.id,
-                            groupTitle: g.title,
-                            actionTitle: `Verified fix for ${g.title}`,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap cursor-pointer"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                        {markingFixKey === key
-                          ? "Saving..."
-                          : existing
-                            ? "Restart Fix Tracker"
-                            : "Mark Fix Done"}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenPlaybook(primaryCategory)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                        >
+                          <ClipboardList className="h-3.5 w-3.5 text-navy-700" />
+                          Playbook
+                        </button>
+                        <button
+                          type="button"
+                          disabled={markingFixKey === key}
+                          onClick={() =>
+                            void handleMarkFixAction(key, {
+                              groupId: g.id,
+                              groupTitle: g.title,
+                              actionTitle: `Verified fix for ${g.title}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          {markingFixKey === key
+                            ? "Saving..."
+                            : existing
+                              ? "Update Fix Date"
+                              : "Done (Mark Fix)"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );

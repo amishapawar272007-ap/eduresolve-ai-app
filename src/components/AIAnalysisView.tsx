@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  ArrowRight,
   Building2,
   CalendarClock,
   Check,
@@ -30,6 +31,7 @@ import {
   COMPLAINT_STATUSES,
   URGENCY_LEVELS,
   type Complaint,
+  type ComplaintCategory,
   type ComplaintGroup,
   type ComplaintStatus,
   type HypothesisVerificationStatus,
@@ -37,9 +39,11 @@ import {
 } from "../types/grievance";
 import {
   DEPARTMENT_LIST,
+  buildLinkedProblemsChain,
   evaluateComplaintSla,
   getComplaintTimeline,
   getEscalationLadderInfo,
+  isConfidentialComplaint,
   resolveDepartmentLabel,
   resolveRootCauseType,
 } from "../lib/analytics";
@@ -86,6 +90,7 @@ interface AIAnalysisViewProps {
   patternAlert?: NewPatternAlert;
   onNavigateToGroups: () => void;
   onOpenSharePreview: (title: string, text: string) => void;
+  onOpenPlaybook: (category: ComplaintCategory) => void;
 }
 
 export default function AIAnalysisView({
@@ -103,6 +108,7 @@ export default function AIAnalysisView({
   patternAlert,
   onNavigateToGroups,
   onOpenSharePreview,
+  onOpenPlaybook,
 }: AIAnalysisViewProps) {
   const [reportShared, setReportShared] = useState(false);
   const [verifyingIndex, setVerifyingIndex] = useState<number | null>(null);
@@ -127,9 +133,13 @@ export default function AIAnalysisView({
 
   const analysis = selected?.aiAnalysis;
   const needsCheck = selected ? needsVerificationCheck(selected) : false;
+  const confidential = selected ? isConfidentialComplaint(selected) : false;
   const matchedGroup = selected
     ? groups.find((g) => g.complaintIds.includes(selected.id))
     : undefined;
+  const linkedChain = selected
+    ? buildLinkedProblemsChain({ kind: "complaint", complaint: selected })
+    : null;
   const slaEval = selected ? evaluateComplaintSla(selected) : null;
   const escalationLadder = selected ? getEscalationLadderInfo(selected) : null;
   const timeline = selected ? getComplaintTimeline(selected) : [];
@@ -344,6 +354,14 @@ export default function AIAnalysisView({
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => onOpenPlaybook(selected.category)}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-navy-900 transition hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              <ClipboardList className="h-4 w-4 text-navy-700" />
+              Playbook
+            </button>
+            <button
+              type="button"
               onClick={() => void handleShareReport()}
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
@@ -417,6 +435,15 @@ export default function AIAnalysisView({
             <span className="font-mono font-semibold text-navy-900">
               {selected.id}
             </span>
+            {confidential && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 font-bold text-rose-900">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  Confidential (Grievance Coordinator Only)
+                </span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span className="font-medium text-slate-700">
               {selected.category}
@@ -584,9 +611,10 @@ export default function AIAnalysisView({
               Assigned Department
             </label>
             <select
-              value={deptDraft}
+              value={confidential ? "Grievance Coordinator" : deptDraft}
+              disabled={confidential}
               onChange={(e) => setDeptDraft(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100 disabled:text-slate-600"
             >
               {DEPARTMENT_LIST.map((d) => (
                 <option key={d} value={d}>
@@ -598,6 +626,12 @@ export default function AIAnalysisView({
               ) &&
                 deptDraft && <option value={deptDraft}>{deptDraft}</option>}
             </select>
+            {confidential && (
+              <p className="mt-1 text-[10px] font-medium text-rose-800">
+                Confidential safety reports route strictly to Grievance
+                Coordinator.
+              </p>
+            )}
           </div>
 
           <div>
@@ -960,6 +994,41 @@ export default function AIAnalysisView({
               </div>
             </div>
           </section>
+
+          {/* Linked Problems Chain (Hypothesis) */}
+          {linkedChain && (
+            <section className="rounded-xl border border-amber-200 bg-amber-50/40 p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-navy-900">
+                  <Link2 className="h-4 w-4 text-amber-700" />
+                  <span>Linked Problems Chain</span>
+                </div>
+                <span className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                  Hypothesis (Unverified Cascade)
+                </span>
+              </div>
+              <p className="mt-1.5 text-sm font-semibold text-navy-900">
+                {linkedChain.chainTitle}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                {linkedChain.steps.map((step, idx, arr) => (
+                  <React.Fragment key={idx}>
+                    <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-800">
+                      {step}
+                    </span>
+                    {idx < arr.length - 1 && (
+                      <ArrowRight className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+              {linkedChain.note && (
+                <p className="mt-2 text-[11px] text-slate-600">
+                  {linkedChain.note}
+                </p>
+              )}
+            </section>
+          )}
 
           {/* Important Facts & Missing Information */}
           <div className="grid grid-cols-1 gap-6 md:grid-cols-2">

@@ -6,6 +6,7 @@ import {
   type ComplaintGroup,
   type FixTrackerRecord,
   type GroupIntelligenceReport,
+  type LinkedProblemsChain,
   type PolicyGap,
   type RootCauseType,
   type TimelineEvent,
@@ -27,6 +28,8 @@ export interface EarlyWarningItem {
 
 export interface FixTrackerEvaluation {
   status: "failed" | "holding" | "tracking";
+  beforeCount: number;
+  afterCount: number;
   repeatCount: number;
   daysElapsed: number;
   matchingIdsAfterFix: string[];
@@ -79,8 +82,13 @@ export const DEPARTMENT_LIST = [
   "Accounts & Fee Cell",
   "Examination Cell",
   "Campus Maintenance & AV",
-  "Academic Dept / HOD",
+  "Hostel & Campus Maintenance",
+  "Central Library",
   "IT & Student Services",
+  "Transport & Logistics",
+  "Training & Placement Cell",
+  "Academic Dept / HOD",
+  "Grievance Coordinator",
 ] as const;
 
 const CATEGORY_DEFAULT_DEPT: Record<ComplaintCategory, string> = {
@@ -88,26 +96,48 @@ const CATEGORY_DEFAULT_DEPT: Record<ComplaintCategory, string> = {
   Fees: "Accounts & Fee Cell",
   Examination: "Examination Cell",
   Infrastructure: "Campus Maintenance & AV",
-  Faculty: "Academic Dept / HOD",
+  Hostel: "Hostel & Campus Maintenance",
+  Library: "Central Library",
+  "Wi-Fi / IT": "IT & Student Services",
+  Transport: "Transport & Logistics",
+  Placement: "Training & Placement Cell",
+  "Faculty / Timetable": "Academic Dept / HOD",
+  "Safety & Security": "Grievance Coordinator",
   Other: "IT & Student Services",
 };
 
+export function isConfidentialComplaint(
+  c: Pick<Complaint, "category" | "confidential">
+): boolean {
+  return Boolean(c.confidential) || c.category === "Safety & Security";
+}
+
 export function resolveDepartmentLabel(c: Complaint): string {
+  if (isConfidentialComplaint(c)) {
+    return "Grievance Coordinator";
+  }
   const explicit = c.assignedDepartment?.trim();
   const suggested = c.aiAnalysis?.suggestedResponsibleDepartment?.trim();
   const raw = explicit || suggested;
-  if (!raw) return CATEGORY_DEFAULT_DEPT[c.category];
+  if (!raw) return CATEGORY_DEFAULT_DEPT[c.category] ?? "IT & Student Services";
   const lower = raw.toLowerCase();
+  if (lower.includes("grievance coordinator")) return "Grievance Coordinator";
   if (lower.includes("scholarship")) return "Scholarship Cell";
   if (lower.includes("account") || lower.includes("fee"))
     return "Accounts & Fee Cell";
   if (lower.includes("exam") || lower.includes("controller"))
     return "Examination Cell";
+  if (lower.includes("hostel") || lower.includes("mess"))
+    return "Hostel & Campus Maintenance";
+  if (lower.includes("library")) return "Central Library";
+  if (lower.includes("transport") || lower.includes("bus"))
+    return "Transport & Logistics";
+  if (lower.includes("placement") || lower.includes("t&p"))
+    return "Training & Placement Cell";
   if (
     lower.includes("maintenance") ||
     lower.includes("av") ||
     lower.includes("infra") ||
-    lower.includes("hostel") ||
     lower.includes("electrical")
   )
     return "Campus Maintenance & AV";
@@ -123,8 +153,9 @@ export function resolveDepartmentLabel(c: Complaint): string {
     lower.includes("it") ||
     lower.includes("portal") ||
     lower.includes("sso") ||
-    lower.includes("transport") ||
-    lower.includes("library") ||
+    lower.includes("wi-fi") ||
+    lower.includes("wifi") ||
+    lower.includes("lms") ||
     lower.includes("student services")
   )
     return "IT & Student Services";
@@ -133,8 +164,10 @@ export function resolveDepartmentLabel(c: Complaint): string {
 
 const LOCATION_RULES: Array<{ label: string; patterns: RegExp[] }> = [
   { label: "LH-204", patterns: [/\bLH-204\b/i] },
+  { label: "LH-101", patterns: [/\bLH-101\b/i] },
   { label: "SR-102", patterns: [/\bSR-102\b/i] },
   { label: "CR-305", patterns: [/\bCR-305\b/i] },
+  { label: "CR-201", patterns: [/\bCR-201\b/i] },
   { label: "CL-102", patterns: [/\bCL-102\b/i] },
   { label: "SH-01", patterns: [/\bSH-01\b/i] },
   {
@@ -161,6 +194,7 @@ const LOCATION_RULES: Array<{ label: string; patterns: RegExp[] }> = [
   },
   { label: "Hostel Block A", patterns: [/\bhostel block a\b/i] },
   { label: "Hostel Block B", patterns: [/\bhostel block b\b/i] },
+  { label: "Hostel Block C", patterns: [/\bhostel block c\b/i] },
   { label: "Central Library", patterns: [/\bcentral library\b/i] },
   {
     label: "Mechanical Workshop",
@@ -171,6 +205,7 @@ const LOCATION_RULES: Array<{ label: string; patterns: RegExp[] }> = [
     patterns: [/\bsso login\b/i, /\bstudent portal\b/i, /\bcampus mobile app\b/i],
   },
   { label: "Bus Route 4", patterns: [/\bbus route 4\b/i] },
+  { label: "Bus Route 2", patterns: [/\bbus route 2\b/i] },
 ];
 
 export function extractLocationsFromComplaint(description: string): string[] {
@@ -206,6 +241,7 @@ export function computeTopLocationHotspots(
   const counts = new Map<string, { count: number; openCount: number }>();
 
   for (const c of complaints) {
+    if (isConfidentialComplaint(c)) continue;
     const locations = extractLocationsFromComplaint(c.description);
     for (const loc of locations) {
       const prev = counts.get(loc) ?? { count: 0, openCount: 0 };
@@ -315,48 +351,55 @@ export function evaluateFixTracker(
   const group = groups.find((g) => g.id === tracker.groupId);
   const groupMemberIds = new Set(group?.complaintIds ?? []);
 
-  const matchingAfter = complaints.filter((c) => {
-    const createdMs = new Date(c.createdAt).getTime();
-    if (Number.isNaN(createdMs) || createdMs <= safeFixTime) return false;
+  const matchesTracker = (c: Complaint): boolean => {
     if (groupMemberIds.has(c.id)) return true;
     if (tracker.keywords && tracker.keywords.length > 0) {
       const lower = c.description.toLowerCase();
       return tracker.keywords.some((kw) => lower.includes(kw.toLowerCase()));
     }
     return false;
+  };
+
+  const matchingBefore = complaints.filter((c) => {
+    const createdMs = new Date(c.createdAt).getTime();
+    return !Number.isNaN(createdMs) && createdMs <= safeFixTime && matchesTracker(c);
   });
 
-  if (matchingAfter.length > 0) {
+  const matchingAfter = complaints.filter((c) => {
+    const createdMs = new Date(c.createdAt).getTime();
+    return !Number.isNaN(createdMs) && createdMs > safeFixTime && matchesTracker(c);
+  });
+
+  const beforeCount = matchingBefore.length;
+  const afterCount = matchingAfter.length;
+
+  if (afterCount > 0) {
     return {
       status: "failed",
-      repeatCount: matchingAfter.length,
+      beforeCount,
+      afterCount,
+      repeatCount: afterCount,
       daysElapsed,
       matchingIdsAfterFix: matchingAfter.map((c) => c.id),
-      label: "Fix may have failed - repeat detected",
-      reason: `${matchingAfter.length} new matching complaint${
-        matchingAfter.length === 1 ? "" : "s"
+      label: "Repeat detected after fix",
+      reason: `${afterCount} new matching complaint${
+        afterCount === 1 ? "" : "s"
       } arrived after ${new Date(safeFixTime).toLocaleDateString()}`,
     };
   }
 
-  if (daysElapsed >= 30) {
-    return {
-      status: "holding",
-      repeatCount: 0,
-      daysElapsed,
-      matchingIdsAfterFix: [],
-      label: "Fix holding",
-      reason: `0 matching repeat complaints in ${daysElapsed} days`,
-    };
-  }
-
   return {
-    status: "tracking",
+    status: "holding",
+    beforeCount,
+    afterCount: 0,
     repeatCount: 0,
     daysElapsed,
     matchingIdsAfterFix: [],
-    label: "Tracking fix",
-    reason: `Day ${daysElapsed} of 30 — 0 repeat complaints since fix`,
+    label: "Fix holding",
+    reason:
+      daysElapsed >= 30
+        ? `0 matching repeat complaints in ${daysElapsed} days`
+        : `0 new matching complaints since ${new Date(safeFixTime).toLocaleDateString()} (${daysElapsed}d tracked)`,
   };
 }
 
@@ -624,7 +667,9 @@ export function getComplaintTimeline(complaint: Complaint): TimelineEvent[] {
       id: `${complaint.id}-dept`,
       type: "department_assigned",
       title: `Assigned to ${complaint.assignedDepartment}`,
-      detail: "Routed for operational inspection.",
+      detail: isConfidentialComplaint(complaint)
+        ? "Confidential routing directly to Grievance Coordinator."
+        : "Routed for operational inspection.",
       timestamp: complaint.aiAnalysis?.analyzedAt ?? complaint.createdAt,
       actor: "Admin",
     });
@@ -670,7 +715,9 @@ export function getComplaintTimeline(complaint: Complaint): TimelineEvent[] {
       id: `${complaint.id}-esc`,
       type: "escalated",
       title: "Complaint Escalated",
-      detail: complaint.escalationReason || "Escalated by administrator due to SLA/urgency.",
+      detail:
+        complaint.escalationReason ||
+        "Escalated by administrator due to SLA/urgency.",
       timestamp: complaint.escalatedAt,
       actor: "Admin",
     });
@@ -720,7 +767,7 @@ export function buildAnonymizedPublicBoardItems(
   complaints: Complaint[]
 ): PublicBoardItem[] {
   return complaints
-    .filter((c) => c.status === "Resolved")
+    .filter((c) => c.status === "Resolved" && !isConfidentialComplaint(c))
     .sort((a, b) => {
       const ta = new Date(a.resolvedAt ?? a.createdAt).getTime();
       const tb = new Date(b.resolvedAt ?? b.createdAt).getTime();
@@ -760,26 +807,26 @@ export function buildAnonymizedPublicBoardItems(
     });
 }
 
-// --- 1. Root Cause Hypothesis Type Tagging & Breakdown ---
+// --- Root Cause Hypothesis Type Tagging & Breakdown ---
 
 export function inferRootCauseType(hypothesisText: string): RootCauseType {
   const text = hypothesisText.toLowerCase();
   if (
-    /\b(server|timeout|504|gateway|webhook|portal|sso|token|hdmi|projector|lamp|thermal|filter|speaker|wifi|wi-fi|network|access point|software|bug|app|pdf|hardware|cable|database)\b/i.test(
+    /\b(server|timeout|504|gateway|webhook|portal|sso|token|hdmi|projector|lamp|thermal|filter|speaker|wifi|wi-fi|network|access point|software|bug|app|pdf|hardware|cable|database|geyser|pump|dhcp|lms|moodle|proxy)\b/i.test(
       text
     )
   ) {
     return "Technology";
   }
   if (
-    /\b(policy|rule|guideline|regulation|cutoff|deadline|eligibility|fee structure|mandate|sop|rubric policy|refund rule|quota)\b/i.test(
+    /\b(policy|rule|guideline|regulation|cutoff|deadline|eligibility|fee structure|mandate|sop|rubric policy|refund rule|quota|72-hour|48-hour)\b/i.test(
       text
     )
   ) {
     return "Policy";
   }
   if (
-    /\b(staff|coordinator|faculty|mentor|instructor|clerk|counter|desk timing|availability|training|shortage|communication|unannounced|merged batch|teacher)\b/i.test(
+    /\b(staff|coordinator|faculty|mentor|instructor|clerk|counter|desk timing|availability|training|shortage|communication|unannounced|merged batch|teacher|guard|warden|mess vendor)\b/i.test(
       text
     )
   ) {
@@ -865,7 +912,7 @@ export function computeRootCauseTypeBreakdown(
   };
 }
 
-// --- 2. Policy Gap Finder ---
+// --- Policy Gap Finder ---
 
 const POLICY_GAP_TEMPLATES: Record<string, PolicyGap> = {
   "GRP-SCHOLARSHIP": {
@@ -895,22 +942,58 @@ const POLICY_GAP_TEMPLATES: Record<string, PolicyGap> = {
       "Catches thermal filter and loose port failures before morning lectures are disrupted.",
     isFallback: true,
   },
+  "GRP-HOSTEL-FACILITY": {
+    missingRuleOrSop:
+      "Enforce a daily 6:00 AM pump & geyser readiness log plus weekly transparent mess hygiene audit checklists.",
+    owner: "Hostel Warden & Campus Maintenance",
+    suggestedDeadline: "Within 5 days",
+    rationale:
+      "Eliminates recurring morning water/hot-water outages and unaccountable mess food quality drops.",
+    isFallback: true,
+  },
+  "GRP-LIBRARY-ACCESS": {
+    missingRuleOrSop:
+      "Adopt an exam-week extended-hours staffing lock and quarterly OPAC-to-shelf reconciliation SOP with EZProxy latency alerts.",
+    owner: "Chief Librarian & Library IT",
+    suggestedDeadline: "Within 7 days",
+    rationale:
+      "Prevents sudden reading-hall closures during exam prep and keeps high-demand reference shelves accurate.",
+    isFallback: true,
+  },
+  "GRP-WIFI-IT-PORTAL": {
+    missingRuleOrSop:
+      "Publish a campus digital SLA requiring pre-exam SSO/LMS load testing, VLAN DHCP headroom alerts, and 48-hour student email provisioning.",
+    owner: "IT & Student Services",
+    suggestedDeadline: "Within 7 days",
+    rationale:
+      "Prevents morning SSO session drops, LMS quiz lockouts, and delayed student email accounts.",
+    isFallback: true,
+  },
+  "GRP-TRANSPORT-ROUTES": {
+    missingRuleOrSop:
+      "Mandate 24-hour SMS/app notice before any bus route merge or pickup change and require a standby shuttle dispatch within 15 minutes of breakdown.",
+    owner: "Transport & Logistics Officer",
+    suggestedDeadline: "Within 7 days",
+    rationale:
+      "Prevents commuters from missing 8:30 AM labs or getting stranded after evening classes.",
+    isFallback: true,
+  },
+  "GRP-PLACEMENT-CELL": {
+    missingRuleOrSop:
+      "Require automated Exam Cell revaluation sync before publishing placement eligibility lists and block recruiter slots during scheduled exam dates.",
+    owner: "Training & Placement Cell + Examination Cell",
+    suggestedDeadline: "Within 5 days",
+    rationale:
+      "Stops eligible students from being excluded by stale CGPA exports or forced to choose between exams and interviews.",
+    isFallback: true,
+  },
   "GRP-FACULTY-TIMETABLE": {
     missingRuleOrSop:
-      "Enforce a single-source master timetable freeze rule requiring 72-hour student notice and clash check before scheduling extra classes or lab merges.",
+      "Enforce a single-source master timetable freeze rule requiring 72-hour ERP notice before extra classes or cancellations plus mandatory weekly LMS note uploads.",
     owner: "Academic Dept / HOD & Timetable Committee",
     suggestedDeadline: "Within 7 days",
     rationale:
-      "Eliminates recurring lab/tutorial slot overlaps and last-minute rubric or batch disruptions.",
-    isFallback: true,
-  },
-  "GRP-PORTAL-CAMPUS": {
-    missingRuleOrSop:
-      "Publish a campus digital SLA requiring peak-hour load testing before exam weeks and status notifications for pending student requests.",
-    owner: "IT & Student Services",
-    suggestedDeadline: "Within 14 days",
-    rationale:
-      "Reduces recurring morning SSO drops, hostel Wi-Fi dead zones, and uncommunicated service delays.",
+      "Eliminates recurring lab/tutorial slot overlaps, unannounced cancellations, and missing LMS materials.",
     isFallback: true,
   },
 };
@@ -920,17 +1003,11 @@ export function buildFallbackPolicyGap(group: ComplaintGroup): PolicyGap {
     return POLICY_GAP_TEMPLATES[group.id];
   }
   const primaryCat = group.categories[0] ?? "Campus Operations";
-  const ownerMap: Record<string, string> = {
-    Scholarship: "Scholarship Cell Coordinator",
-    Fees: "Accounts & Fee Cell Officer",
-    Examination: "Controller of Examinations",
-    Infrastructure: "Campus Maintenance Supervisor",
-    Faculty: "Head of Department (HOD)",
-    Other: "IT & Student Services Lead",
-  };
+  const owner =
+    CATEGORY_DEFAULT_DEPT[primaryCat] ?? `${primaryCat} Coordinator`;
   return {
     missingRuleOrSop: `Adopt a written ${primaryCat} intake & verification SOP with a 48-hour student acknowledgment SLA and documented handoff checklist.`,
-    owner: ownerMap[primaryCat] ?? `${primaryCat} Coordinator`,
+    owner,
     suggestedDeadline: "Within 10 days",
     rationale: `Standardizes handling across the ${group.complaintIds.length} linked reports in this cluster.`,
     isFallback: true,
@@ -947,7 +1024,7 @@ export function resolveGroupPolicyGap(
   return buildFallbackPolicyGap(group);
 }
 
-// --- 3. Escalation Ladder (High/Critical open > 7 days -> Dept Head, > 14 days -> Grievance Coordinator) ---
+// --- Escalation Ladder ---
 
 export interface EscalationLadderInfo {
   tier: "dept_head" | "coordinator";
@@ -962,9 +1039,6 @@ export function getEscalationLadderInfo(
   referenceNowMs = Date.now()
 ): EscalationLadderInfo | null {
   if (complaint.status === "Resolved") return null;
-  if (complaint.urgency !== "High" && complaint.urgency !== "Critical") {
-    return null;
-  }
 
   const createdMs = new Date(complaint.createdAt).getTime();
   if (Number.isNaN(createdMs)) return null;
@@ -972,6 +1046,29 @@ export function getEscalationLadderInfo(
     0,
     Math.floor((referenceNowMs - createdMs) / (1000 * 60 * 60 * 24))
   );
+
+  // Confidential Safety & Security routes directly to Grievance Coordinator immediately
+  if (isConfidentialComplaint(complaint)) {
+    const dept = "Grievance Coordinator";
+    const escalationNote = [
+      `CONFIDENTIAL ESCALATION NOTE — ${complaint.id}`,
+      `Escalate To: Grievance Coordinator (Direct Sensitive Route)`,
+      `Category: ${complaint.category} | Urgency: ${complaint.urgency} | Status: ${complaint.status}`,
+      `Student Identity: Strictly Anonymized`,
+      `Action Requested: Immediate confidential safety inspection and remediation.`,
+    ].join("\n");
+    return {
+      tier: "coordinator",
+      targetRole: "Grievance Coordinator",
+      badgeLabel: "Escalate to: Grievance Coordinator",
+      pendingDays,
+      escalationNote,
+    };
+  }
+
+  if (complaint.urgency !== "High" && complaint.urgency !== "Critical") {
+    return null;
+  }
 
   if (pendingDays <= 7) return null;
 
@@ -992,9 +1089,7 @@ export function getEscalationLadderInfo(
     `Student Identity: Anonymized`,
     `Summary: ${summaryExcerpt}`,
     `Action Requested: Immediate status check and verified resolution plan (${
-      isTier2
-        ? "exceeded 14-day threshold"
-        : "exceeded 7-day threshold"
+      isTier2 ? "exceeded 14-day threshold" : "exceeded 7-day threshold"
     }).`,
   ].join("\n");
 
@@ -1007,7 +1102,7 @@ export function getEscalationLadderInfo(
   };
 }
 
-// --- 4. Ephemeral Student Distress Flag (never stored, never reveals matched words) ---
+// --- Ephemeral Student Distress Flag ---
 
 const STUDENT_DISTRESS_REGEX =
   /\b(no\s+money|out\s+of\s+money|cannot\s+pay|can't\s+pay|unable\s+to\s+pay|deadline\s+tomorrow|due\s+tomorrow|last\s+day\s+tomorrow|stress|stressed|stressful|anxious|anxiety|panic|depressed|overwhelmed|helpless|cannot\s+attend|can't\s+attend|unable\s+to\s+attend|barred\s+from\s+attending|miss\s+my\s+exam|locked\s+my\s+hall\s+ticket)\b/i;
@@ -1017,3 +1112,607 @@ export function hasStudentDistressFlag(description: string): boolean {
   return STUDENT_DISTRESS_REGEX.test(description);
 }
 
+// --- PART B.1: Linked Problems Chain (Hypothesis) ---
+
+export function buildLinkedProblemsChain(
+  input:
+    | { kind: "complaint"; complaint: Complaint }
+    | { kind: "group"; group: ComplaintGroup; members: Complaint[] }
+): LinkedProblemsChain | null {
+  if (input.kind === "complaint" && input.complaint.aiAnalysis?.linkedProblemsChain) {
+    return {
+      ...input.complaint.aiAnalysis.linkedProblemsChain,
+      isHypothesis: true,
+    };
+  }
+
+  const text =
+    input.kind === "complaint"
+      ? `${input.complaint.category} ${input.complaint.description}`.toLowerCase()
+      : `${input.group.id} ${input.group.title} ${input.members
+          .map((m) => m.description)
+          .join(" ")}`.toLowerCase();
+
+  if (
+    /\b(gateway|504|upi|netbanking|debited|fee)\b/i.test(text) &&
+    /\b(receipt|unpaid|hall ticket|clearance|convocation)\b/i.test(text)
+  ) {
+    return {
+      chainTitle: "Hypothesis: Fee payment glitch cascades into exam/clearance lock",
+      steps: [
+        "Payment failure / timeout",
+        "No receipt generated",
+        "Hall ticket or clearance blocked",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized causal chain requiring gateway & ERP log verification.",
+    };
+  }
+
+  if (
+    /\b(scholarship|stipend|attendance sheet|bonafide)\b/i.test(text) &&
+    /\b(pending|delay|delayed|forwarded|deadline|tuition)\b/i.test(text)
+  ) {
+    return {
+      chainTitle: "Hypothesis: Verification stall triggers fee/stipend hardship",
+      steps: [
+        "Department sheet mismatch or stalled packet",
+        "Portal stuck at pending",
+        "Stipend delay & tuition fee deadline risk",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized multi-desk dependency between Academic Dept and Scholarship Cell.",
+    };
+  }
+
+  if (
+    /\b(wi-fi|wifi|sso|lms|moodle|token|dhcp)\b/i.test(text) &&
+    /\b(quiz|attendance|assignment|upload|login|disconnect)\b/i.test(text)
+  ) {
+    return {
+      chainTitle: "Hypothesis: Network/auth drop disrupts graded coursework",
+      steps: [
+        "Campus Wi-Fi or SSO/LMS drop",
+        "Session timeout during peak hours",
+        "Missed quiz or attendance mark",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized link between IT uptime and student assessment impact.",
+    };
+  }
+
+  if (
+    /\b(bus|route|5:30|extra class|timetable|clash|cancelled)\b/i.test(text)
+  ) {
+    return {
+      chainTitle: "Hypothesis: Schedule or transit mismatch causes missed attendance",
+      steps: [
+        "Bus delay or timetable clash",
+        "Student arrives late or double-booked",
+        "Mandatory lab/lecture attendance lost",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized cross-team link across Timetable and Transport.",
+    };
+  }
+
+  if (
+    /\b(placement|eligibility|cgpa|revaluation|interview|drive)\b/i.test(text)
+  ) {
+    return {
+      chainTitle: "Hypothesis: Stale academic sync blocks placement participation",
+      steps: [
+        "Exam revaluation / date not synced",
+        "Eligibility error or exam clash",
+        "Student blocked from recruitment drive",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized dependency between Exam Cell and Training & Placement Cell.",
+    };
+  }
+
+  if (/\b(hostel|geyser|water supply|mess|allotment)\b/i.test(text)) {
+    return {
+      chainTitle: "Hypothesis: Hostel utility disruption impacts class readiness",
+      steps: [
+        "Pump/geyser fault or mess lapse",
+        "Morning routine disrupted",
+        "Missed early classes or resident health stress",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized downstream impact from hostel facility gaps.",
+    };
+  }
+
+  if (/\b(library|opac|e-resource|proxy|projector|hdmi)\b/i.test(text)) {
+    return {
+      chainTitle: "Hypothesis: Learning resource outage slows exam preparation",
+      steps: [
+        "AV/library access bottleneck",
+        "Slides or study materials unavailable",
+        "Disrupted exam preparation & pacing",
+      ],
+      isHypothesis: true,
+      note: "Hypothesized link requiring inspection of room/library logs.",
+    };
+  }
+
+  return null;
+}
+
+// --- PART B.3: Seasonal Spike Calendar ---
+
+export interface SeasonalSpikeMonth {
+  monthIndex: number; // 0-11
+  label: string;
+  complaintCount: number;
+  expectedSpikeTag: string | null;
+  isBusyPeriod: boolean;
+  reason: string;
+}
+
+const ACADEMIC_CALENDAR_DRIVERS: Record<
+  number,
+  { tag: string; note: string } | undefined
+> = {
+  0: { tag: "Even-Sem Registration", note: "Fee portals & hostel re-allotment" },
+  2: { tag: "Mid-Sem Exams", note: "Hall tickets, library hours & AV rooms" },
+  4: { tag: "End-Sem & Placement", note: "Exam fees, hall tickets & drive clashes" },
+  7: { tag: "Hostel Admissions", note: "Room allotment, campus email & ID cards" },
+  8: { tag: "Admissions & Academic Setup", note: "Email creation, hostel onboarding & LMS" },
+  9: { tag: "Scholarship & Mid-Sems", note: "Scholarship verification & mid-term exams" },
+  10: { tag: "Exam Fees & Scholarship Deadlines", note: "Peak fee gateway, scholarship & placement clashes" },
+};
+
+export function computeSeasonalSpikeCalendar(
+  complaints: Complaint[]
+): SeasonalSpikeMonth[] {
+  const MONTH_LABELS = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  const monthCounts = new Array<number>(12).fill(0);
+  const monthCategoryCounts = Array.from(
+    { length: 12 },
+    () => new Map<string, number>()
+  );
+
+  for (const c of complaints) {
+    const d = new Date(c.createdAt);
+    if (Number.isNaN(d.getTime())) continue;
+    const m = d.getUTCMonth();
+    monthCounts[m] += 1;
+    monthCategoryCounts[m].set(
+      c.category,
+      (monthCategoryCounts[m].get(c.category) ?? 0) + 1
+    );
+  }
+
+  const maxCount = Math.max(1, ...monthCounts);
+
+  return MONTH_LABELS.map((label, idx) => {
+    const count = monthCounts[idx];
+    const driver = ACADEMIC_CALENDAR_DRIVERS[idx];
+    const topCats = Array.from(monthCategoryCounts[idx].entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([cat]) => cat);
+
+    const highDataSpike = count >= Math.max(4, Math.ceil(maxCount * 0.35));
+    const isBusyPeriod = highDataSpike || Boolean(driver);
+
+    const expectedSpikeTag =
+      driver?.tag ?? (highDataSpike && topCats.length > 0 ? `${topCats[0]} Spike` : null);
+
+    const reason =
+      count > 0
+        ? `${count} logged complaints (${topCats.join(", ")})${driver ? ` · ${driver.note}` : ""}`
+        : driver
+          ? `Expected seasonal peak: ${driver.note}`
+          : "Typical quiet period";
+
+    return {
+      monthIndex: idx,
+      label,
+      complaintCount: count,
+      expectedSpikeTag,
+      isBusyPeriod,
+      reason,
+    };
+  });
+}
+
+// --- PART B.5: Category Playbooks (Verify -> Fix -> Inform student -> Prevent) ---
+
+export interface PlaybookTemplate {
+  category: ComplaintCategory;
+  owner: string;
+  steps: [
+    { phase: "Verify"; instruction: string },
+    { phase: "Fix"; instruction: string },
+    { phase: "Inform student"; instruction: string },
+    { phase: "Prevent"; instruction: string },
+  ];
+}
+
+export const PLAYBOOKS_BY_CATEGORY: Record<ComplaintCategory, PlaybookTemplate> = {
+  Scholarship: {
+    category: "Scholarship",
+    owner: "Scholarship Cell & Dept Coordinator",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Check department forwarding register, attendance CSV format, and portal batch timestamp.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Re-upload validated batch packet or grant temporary tuition-deadline deferral note.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Share anonymized batch status update and expected state-portal verification window.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Lock a standard attendance CSV template with a 48-hour correction SLA.",
+      },
+    ],
+  },
+  Examination: {
+    category: "Examination",
+    owner: "Examination Cell",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Inspect hall-ticket lock status, lab attendance sheet, and payment reconciliation ID.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Unlock verified hall ticket / correct subject code or seating PDF before exam window.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Send confirmation of updated admit card/marks review timeline without guaranteeing outcomes early.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Run automated pre-exam elective, seating, and payment-callback audits 72 hours ahead.",
+      },
+    ],
+  },
+  Fees: {
+    category: "Fees",
+    owner: "Accounts & Fee Cell",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Cross-check non-sensitive TXN/UTR reference against gateway settlement logs (never ask for card/OTP).",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Reconcile ERP fee ledger, clear late-fine hold, or initiate duplicate-debit refund.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Confirm receipt regeneration or refund batch timeline on the student tracking record.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Enable 15-minute gateway timeout polling reconciliation and disable double-submit clicks.",
+      },
+    ],
+  },
+  Infrastructure: {
+    category: "Infrastructure",
+    owner: "Campus Maintenance & AV",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Inspect room AV hardware (TEMP light, HDMI coupler, lamp) or electrical MCB/coolers on-site.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Replace faulty coupler/filter/breaker or relocate class to a verified backup room.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Update room status and confirm equipment test results before the next morning lecture.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Log weekly pre-class AV & electrical preventive inspections per lecture block.",
+      },
+    ],
+  },
+  Hostel: {
+    category: "Hostel",
+    owner: "Hostel Warden & Maintenance",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Check block water-pump pressure, geyser thermostat/ELCB, mess kitchen hygiene, or deposit log.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Restore water/hot-water supply, replace faulty thermostat, or issue vendor corrective notice.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Post maintenance completion or temporary water-tanker schedule for block residents.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Maintain daily 6 AM utility readiness checks and weekly open mess feedback audits.",
+      },
+    ],
+  },
+  Library: {
+    category: "Library",
+    owner: "Central Library & Library IT",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Audit OPAC shelf availability, exam-week closing roster, or EZProxy authentication logs.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Recall unreturned reference copies, reopen exam reading hours, or restart EZProxy pool.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Publish updated reading-hall hours and reserve-shelf availability on the portal.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Schedule quarterly shelf audits and lock extended reading-room staffing before exam weeks.",
+      },
+    ],
+  },
+  "Wi-Fi / IT": {
+    category: "Wi-Fi / IT",
+    owner: "IT & Student Services",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Inspect SSO/Moodle auth logs, VLAN DHCP lease utilization, and student email provisioning queue.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Expand DHCP scope, stabilize session store/sticky routing, or batch-provision student IDs.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Confirm service restoration and coordinate quiz/attendance grace windows with faculty.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Run pre-semester peak concurrency load tests and automated AP health monitoring.",
+      },
+    ],
+  },
+  Transport: {
+    category: "Transport",
+    owner: "Transport & Logistics",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Check route GPS timestamps, departure logs, and breakdown/driver substitution records.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Dispatch standby bus, restore original pickup stops, or split overcrowded merged routes.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Send route-specific SMS/portal alert and share delay notice with morning lab coordinators.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Enforce 24-hour advance notice for any route change and maintain 15-minute backup dispatch SLA.",
+      },
+    ],
+  },
+  Placement: {
+    category: "Placement",
+    owner: "Training & Placement Cell",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Compare T&P eligibility spreadsheet against latest Exam Cell revaluation & lateral-entry grades.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Update eligible candidate list and arrange alternate interview/viva batch to avoid exam clash.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Notify affected students of corrected portal eligibility and rescheduled slot confirmation.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Automate Exam-to-T&P grade sync and cross-check university exam dates before booking drives.",
+      },
+    ],
+  },
+  "Faculty / Timetable": {
+    category: "Faculty / Timetable",
+    owner: "Academic Dept / HOD",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Review master Section timetable slots, lab workstation count, and LMS note/rubric upload status.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Resolve overlapping tutorial/lab slots, split merged batches, and upload pending LMS notes.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Publish revised ERP timetable slot and confirm attendance protection for prior clashes.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Require 72-hour ERP notice for extra/cancelled classes and weekly LMS upload checkpoints.",
+      },
+    ],
+  },
+  "Safety & Security": {
+    category: "Safety & Security",
+    owner: "Grievance Coordinator (Confidential)",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Conduct discreet site check of lighting, perimeter gates, CCTV, and evening guard presence.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Restore lighting immediately, repair entry locks/turnstiles, and assign evening security patrol.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Send confidential safety confirmation via anonymous tracking ID without exposing reporter details.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Perform weekly dusk campus lighting/gate walkthroughs and keep confidential reporting active.",
+      },
+    ],
+  },
+  Other: {
+    category: "Other",
+    owner: "IT & Student Services",
+    steps: [
+      {
+        phase: "Verify",
+        instruction:
+          "Reproduce reported portal/ID-card workflow gap and confirm office queue logs.",
+      },
+      {
+        phase: "Fix",
+        instruction:
+          "Resolve ticket bottleneck or browser/PDF bug and process delayed student request.",
+      },
+      {
+        phase: "Inform student",
+        instruction:
+          "Provide verified pickup/resolution timeline on the tracking portal.",
+      },
+      {
+        phase: "Prevent",
+        instruction:
+          "Add automated student status alerts and weekly queue-aging checks.",
+      },
+    ],
+  },
+};
+
+export function getPlaybookForCategory(
+  category: ComplaintCategory
+): PlaybookTemplate {
+  return PLAYBOOKS_BY_CATEGORY[category] ?? PLAYBOOKS_BY_CATEGORY.Other;
+}
+
+// --- PART B.6: Unified Search by Problem (Complaints + Groups) ---
+
+export interface SearchProblemResults {
+  matchingComplaints: Complaint[];
+  matchingGroups: ComplaintGroup[];
+}
+
+export function searchComplaintsAndGroups(
+  query: string,
+  complaints: Complaint[],
+  groups: ComplaintGroup[]
+): SearchProblemResults {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return {
+      matchingComplaints: complaints,
+      matchingGroups: groups,
+    };
+  }
+
+  const matchingComplaints = complaints.filter((c) => {
+    const haystack = [
+      c.id,
+      c.category,
+      c.description,
+      c.status,
+      c.urgency,
+      c.assignedDepartment ?? "",
+      c.aiAnalysis?.summary ?? "",
+      c.actionTaken ?? "",
+      c.adminNotes ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+
+  const matchingComplaintIds = new Set(matchingComplaints.map((c) => c.id));
+
+  const matchingGroups = groups.filter((g) => {
+    const groupText = `${g.id} ${g.title} ${g.patternSummary} ${g.categories.join(" ")}`.toLowerCase();
+    if (groupText.includes(q)) return true;
+    return g.complaintIds.some((id) => matchingComplaintIds.has(id));
+  });
+
+  return {
+    matchingComplaints,
+    matchingGroups,
+  };
+}

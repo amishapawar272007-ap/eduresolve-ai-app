@@ -20,10 +20,12 @@ import {
 } from "lucide-react";
 import type {
   Complaint,
+  ComplaintCategory,
   ComplaintStatus,
   FixTrackerRecord,
   GroupIntelligenceReport,
   HypothesisVerificationStatus,
+  PlaybookProgressMap,
   UrgencyLevel,
 } from "../types/grievance";
 import { groupSimilarComplaints } from "../lib/grouping";
@@ -37,8 +39,9 @@ import ComplaintGroupsView from "./ComplaintGroupsView";
 import PreventionInsightsView from "./PreventionInsightsView";
 import YouSaidWeDidView from "./YouSaidWeDidView";
 import ShareModal from "./ShareModal";
+import PlaybookModal from "./PlaybookModal";
 
-type UserPortalMode = "student" | "admin";
+type UserPortalMode = "student" | "staff";
 
 const VALID_TABS: TabId[] = [
   "dashboard",
@@ -78,10 +81,10 @@ const NAV_ITEMS: Array<{
 ];
 
 function getInitialUrlState(): { tab: TabId; id: string | null } {
-  if (typeof window === "undefined") return { tab: "submit", id: null };
+  if (typeof window === "undefined") return { tab: "dashboard", id: null };
   const params = new URLSearchParams(window.location.search);
   const rawTab = params.get("tab") as TabId | null;
-  const tab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : "submit";
+  const tab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : "dashboard";
   const id = params.get("id");
   return { tab, id };
 }
@@ -90,13 +93,14 @@ export default function EduResolveApp() {
   const initialUrl = useMemo(() => getInitialUrlState(), []);
   const [activeTab, setActiveTab] = useState<TabId>(initialUrl.tab);
   const [portalMode, setPortalMode] = useState<UserPortalMode>(() =>
-    STUDENT_TABS.includes(initialUrl.tab) ? "student" : "admin"
+    STUDENT_TABS.includes(initialUrl.tab) ? "student" : "staff"
   );
 
-  // Admin auth token held strictly in React memory (never persisted in localStorage)
+  // Staff/Admin auth token held strictly in React memory (never persisted in localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
   const [hasEnvPasscode, setHasEnvPasscode] = useState<boolean>(false);
+  const [usingDemoDefault, setUsingDemoDefault] = useState<boolean>(false);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [authPasscode, setAuthPasscode] = useState<string>("");
   const [authConfirmPasscode, setAuthConfirmPasscode] = useState<string>("");
@@ -134,6 +138,12 @@ export default function EduResolveApp() {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [playbookProgress, setPlaybookProgress] = useState<PlaybookProgressMap>(
+    {}
+  );
+  const [activePlaybookCategory, setActivePlaybookCategory] =
+    useState<ComplaintCategory | null>(null);
   const [sharePreview, setSharePreview] = useState<{
     title: string;
     text: string;
@@ -184,6 +194,7 @@ export default function EduResolveApp() {
           const statusData = await statusRes.json();
           setAdminConfigured(Boolean(statusData.adminConfigured));
           setHasEnvPasscode(Boolean(statusData.hasEnvPasscode));
+          setUsingDemoDefault(Boolean(statusData.usingDemoDefault));
         }
         if (boardRes.ok && active) {
           const boardData = await boardRes.json();
@@ -224,20 +235,24 @@ export default function EduResolveApp() {
       setIsLoading(true);
       setGlobalError(null);
       try {
-        const [complaintsRes, trackersRes, groupAiRes] = await Promise.all([
-          fetch("/api/complaints", { cache: "no-store", headers }),
-          fetch("/api/fix-trackers", { cache: "no-store", headers }).catch(
-            () => null
-          ),
-          fetch("/api/group-analyses", { cache: "no-store", headers }).catch(
-            () => null
-          ),
-        ]);
+        const [complaintsRes, trackersRes, groupAiRes, playbooksRes] =
+          await Promise.all([
+            fetch("/api/complaints", { cache: "no-store", headers }),
+            fetch("/api/fix-trackers", { cache: "no-store", headers }).catch(
+              () => null
+            ),
+            fetch("/api/group-analyses", { cache: "no-store", headers }).catch(
+              () => null
+            ),
+            fetch("/api/playbooks", { cache: "no-store", headers }).catch(
+              () => null
+            ),
+          ]);
 
         if (complaintsRes.status === 401) {
           setAdminToken(null);
           setComplaints([]);
-          setAuthError("Admin session expired. Please sign in again.");
+          setAuthError("Staff session expired. Please sign in again.");
           return;
         }
 
@@ -257,6 +272,13 @@ export default function EduResolveApp() {
           const groupData = await groupAiRes.json();
           if (groupData.reports && typeof groupData.reports === "object") {
             setGroupReports(groupData.reports);
+          }
+        }
+
+        if (playbooksRes && playbooksRes.ok) {
+          const pbData = await playbooksRes.json();
+          if (pbData.progress && typeof pbData.progress === "object") {
+            setPlaybookProgress(pbData.progress);
           }
         }
 
@@ -330,13 +352,13 @@ export default function EduResolveApp() {
       setAdminToken(data.token);
       setAuthPasscode("");
       setAuthConfirmPasscode("");
-      setPortalMode("admin");
+      setPortalMode("staff");
       if (STUDENT_TABS.includes(activeTab)) {
         setActiveTab("dashboard");
       }
     } catch (err: unknown) {
       setAuthError(
-        err instanceof Error ? err.message : "Could not sign in as admin."
+        err instanceof Error ? err.message : "Could not sign in to Staff view."
       );
     } finally {
       setAuthSubmitting(false);
@@ -354,6 +376,7 @@ export default function EduResolveApp() {
     setComplaints([]);
     setFixTrackers([]);
     setGroupReports({});
+    setPlaybookProgress({});
     setPortalMode("student");
     setActiveTab("submit");
     void refreshPublicBoard();
@@ -377,12 +400,16 @@ export default function EduResolveApp() {
       if (data.groupAnalyses && typeof data.groupAnalyses === "object") {
         setGroupReports(data.groupAnalyses);
       }
+      if (data.playbooks && typeof data.playbooks === "object") {
+        setPlaybookProgress(data.playbooks);
+      }
       setSelectedComplaintId("C101");
       setAnalysisError(null);
+      setResetConfirmOpen(false);
       void refreshPublicBoard();
     } catch (err: unknown) {
       setGlobalError(
-        err instanceof Error ? err.message : "Failed to load demo data."
+        err instanceof Error ? err.message : "Failed to reset demo data."
       );
     } finally {
       setIsResetting(false);
@@ -629,6 +656,7 @@ export default function EduResolveApp() {
     groupId: string;
     groupTitle: string;
     actionTitle: string;
+    markedDoneAt?: string;
     keywords?: string[];
   }) => {
     if (!adminToken) return;
@@ -651,6 +679,41 @@ export default function EduResolveApp() {
         err instanceof Error
           ? err.message
           : "Could not save fix tracker status."
+      );
+    }
+  };
+
+  const handleTogglePlaybookStep = async (
+    category: ComplaintCategory,
+    stepIndex: number,
+    completed: boolean
+  ) => {
+    if (!adminToken) return;
+    setPlaybookProgress((prev) => {
+      const current = prev[category] ?? [false, false, false, false];
+      const next = [0, 1, 2, 3].map((i) =>
+        i === stepIndex ? completed : Boolean(current[i])
+      );
+      return { ...prev, [category]: next };
+    });
+
+    try {
+      const res = await fetch("/api/playbooks", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify({ category, stepIndex, completed }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save playbook step.");
+      if (data.progress) {
+        setPlaybookProgress(data.progress);
+      }
+    } catch (err: unknown) {
+      setGlobalError(
+        err instanceof Error ? err.message : "Could not save playbook step."
       );
     }
   };
@@ -693,7 +756,7 @@ export default function EduResolveApp() {
   const switchTab = (tab: TabId) => {
     setActiveTab(tab);
     if (NAV_ITEMS.find((n) => n.id === tab)?.adminOnly) {
-      setPortalMode("admin");
+      setPortalMode("staff");
     }
     setMobileMenuOpen(false);
   };
@@ -705,9 +768,7 @@ export default function EduResolveApp() {
       if (!STUDENT_TABS.includes(activeTab)) {
         setActiveTab("submit");
       }
-    } else if (STUDENT_TABS.includes(activeTab) && isAdminAuthenticated) {
-      setActiveTab("dashboard");
-    } else if (!isAdminAuthenticated) {
+    } else if (STUDENT_TABS.includes(activeTab)) {
       setActiveTab("dashboard");
     }
   };
@@ -724,7 +785,7 @@ export default function EduResolveApp() {
     Boolean(activeNav?.adminOnly) && !isAdminAuthenticated;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 flex overflow-x-hidden">
       {/* Desktop Sidebar (256px) */}
       <aside className="print:hidden hidden w-64 shrink-0 border-r border-slate-200 bg-white lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen">
         <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-6">
@@ -755,9 +816,9 @@ export default function EduResolveApp() {
             </button>
             <button
               type="button"
-              onClick={() => switchPortalMode("admin")}
+              onClick={() => switchPortalMode("staff")}
               className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                portalMode === "admin"
+                portalMode === "staff"
                   ? "bg-navy-900 text-white shadow-xs"
                   : "text-slate-600 hover:text-navy-900"
               }`}
@@ -767,7 +828,7 @@ export default function EduResolveApp() {
               ) : (
                 <Lock className="h-3 w-3" />
               )}
-              Admin
+              Staff
             </button>
           </div>
         </div>
@@ -799,7 +860,7 @@ export default function EduResolveApp() {
         </nav>
 
         <div className="space-y-2 border-t border-slate-200 p-4">
-          {isAdminAuthenticated && (
+          {isAdminAuthenticated && portalMode === "staff" && (
             <>
               <button
                 type="button"
@@ -811,14 +872,14 @@ export default function EduResolveApp() {
               </button>
               <button
                 type="button"
-                onClick={() => void handleLoadDemo()}
+                onClick={() => setResetConfirmOpen(true)}
                 disabled={isResetting}
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
                 />
-                Load Sample Data
+                Reset Demo Data
               </button>
               <button
                 type="button"
@@ -826,28 +887,31 @@ export default function EduResolveApp() {
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50 whitespace-nowrap cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                Sign Out Admin
+                Sign Out Staff
               </button>
             </>
           )}
           {!isAdminAuthenticated && (
             <button
               type="button"
-              onClick={() => switchPortalMode("admin")}
+              onClick={() => switchPortalMode("staff")}
               className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-navy-900 transition hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               <KeyRound className="h-3.5 w-3.5" />
-              Administrator Sign In
+              Staff Sign In
             </button>
           )}
+          <p className="pt-1 text-center text-[11px] text-slate-400">
+            Demo data · AI suggests, staff verify
+          </p>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar */}
-        <header className="print:hidden sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="print:hidden sticky top-0 z-30 flex h-16 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -866,7 +930,7 @@ export default function EduResolveApp() {
               </span>
               <span className="text-slate-400 lg:hidden">/</span>
               <span className="hidden text-slate-500 lg:inline whitespace-nowrap">
-                {portalMode === "student" ? "Student Portal" : "Admin Workspace"}
+                {portalMode === "student" ? "Student View" : "Staff View"}
               </span>
               <span className="hidden text-slate-400 lg:inline">/</span>
               <span className="font-semibold text-navy-900 truncate">
@@ -876,45 +940,49 @@ export default function EduResolveApp() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 lg:hidden">
+            <div
+              role="group"
+              aria-label="Switch Student or Staff View"
+              className="flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+            >
               <button
                 type="button"
                 onClick={() => switchPortalMode("student")}
-                className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                className={`rounded px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
                   portalMode === "student"
-                    ? "bg-white text-navy-900"
-                    : "text-slate-600"
+                    ? "bg-white text-navy-900 shadow-xs"
+                    : "text-slate-600 hover:text-navy-900"
                 }`}
               >
                 Student
               </button>
               <button
                 type="button"
-                onClick={() => switchPortalMode("admin")}
-                className={`rounded px-2 py-1 text-[11px] font-semibold ${
-                  portalMode === "admin"
-                    ? "bg-navy-900 text-white"
-                    : "text-slate-600"
+                onClick={() => switchPortalMode("staff")}
+                className={`rounded px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                  portalMode === "staff"
+                    ? "bg-navy-900 text-white shadow-xs"
+                    : "text-slate-600 hover:text-navy-900"
                 }`}
               >
-                Admin
+                Staff
               </button>
             </div>
 
-            {isAdminAuthenticated && (
+            {isAdminAuthenticated && portalMode === "staff" && (
               <button
                 type="button"
                 onClick={() => setShareModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Share2 className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Export &amp; Share</span>
+                <span>Export &amp; Share</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => switchTab("submit")}
-              className="inline-flex items-center gap-2 rounded-lg bg-navy-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 px-3 sm:px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-navy-800 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">New Grievance</span>
@@ -950,19 +1018,19 @@ export default function EduResolveApp() {
                   </button>
                 );
               })}
-              {isAdminAuthenticated && (
+              {isAdminAuthenticated && portalMode === "staff" && (
                 <>
                   <button
                     type="button"
                     onClick={() => {
                       setMobileMenuOpen(false);
-                      void handleLoadDemo();
+                      setResetConfirmOpen(true);
                     }}
                     disabled={isResetting}
                     className="flex w-full items-center gap-2.5 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-navy-800"
                   >
                     <RefreshCw className="h-4 w-4" />
-                    Load Sample Data (C101–C140)
+                    Reset Demo Data
                   </button>
                   <button
                     type="button"
@@ -970,7 +1038,7 @@ export default function EduResolveApp() {
                     className="flex w-full items-center gap-2.5 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-600"
                   >
                     <LogOut className="h-4 w-4" />
-                    Sign Out Admin
+                    Sign Out Staff
                   </button>
                 </>
               )}
@@ -1001,7 +1069,7 @@ export default function EduResolveApp() {
               </p>
             </div>
           ) : currentTabRequiresAdmin ? (
-            /* Admin Authentication Gate (Role-Based Access Control) */
+            /* Staff Authentication Gate (Role-Based Access Control) */
             <div className="mx-auto max-w-md rounded-xl border border-slate-200 bg-white p-6 sm:p-8">
               <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
                 <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-navy-900 text-white shrink-0">
@@ -1010,8 +1078,8 @@ export default function EduResolveApp() {
                 <div>
                   <h2 className="text-lg font-bold text-navy-900">
                     {adminConfigured
-                      ? "Administrator Sign-In"
-                      : "Set Up Administrator Passcode"}
+                      ? "Staff & Coordinator Sign-In"
+                      : "Set Up Staff Passcode"}
                   </h2>
                   <p className="text-xs text-slate-500">
                     Protected grievance records &amp; analytics access control
@@ -1021,11 +1089,27 @@ export default function EduResolveApp() {
 
               <p className="mt-4 text-xs leading-relaxed text-slate-600">
                 {adminConfigured
-                  ? "To protect student privacy and prevent unauthorized edits to SLA deadlines, AI analyses, or case statuses, administrator sign-in is required."
-                  : "Create an administrator passcode (at least 6 characters) to protect grievance dashboards, AI root-cause tools, and SLA escalation controls."}
+                  ? "To protect student privacy and prevent unauthorized edits to SLA deadlines, AI analyses, or confidential Safety & Security reports, staff sign-in is required."
+                  : "Create a staff passcode (at least 6 characters) to protect grievance dashboards, AI root-cause tools, and SLA escalation controls."}
                 {hasEnvPasscode &&
                   " (Using configured ADMIN_PASSCODE environment variable.)"}
               </p>
+
+              {usingDemoDefault && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-navy-200 bg-navy-50/70 px-3 py-2 text-xs text-navy-900">
+                  <span>
+                    Demo Staff passcode:{" "}
+                    <code className="font-mono font-bold">eduresolve2026</code>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAuthPasscode("eduresolve2026")}
+                    className="rounded border border-navy-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-navy-900 hover:bg-navy-100 cursor-pointer"
+                  >
+                    Use Demo Passcode
+                  </button>
+                </div>
+              )}
 
               {authError && (
                 <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
@@ -1042,7 +1126,7 @@ export default function EduResolveApp() {
                     htmlFor="admin-passcode"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    Administrator Passcode
+                    Staff Passcode
                   </label>
                   <input
                     id="admin-passcode"
@@ -1069,7 +1153,7 @@ export default function EduResolveApp() {
                       type="password"
                       value={authConfirmPasscode}
                       onChange={(e) => setAuthConfirmPasscode(e.target.value)}
-                      placeholder="Re-enter administrator passcode"
+                      placeholder="Re-enter staff passcode"
                       minLength={6}
                       required
                       className="mt-1.5 w-full rounded-lg border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-navy-700 focus:ring-2 focus:ring-navy-100"
@@ -1088,7 +1172,7 @@ export default function EduResolveApp() {
                       Verifying...
                     </>
                   ) : adminConfigured ? (
-                    "Unlock Admin Workspace"
+                    "Unlock Staff Workspace"
                   ) : (
                     "Create Passcode & Enter Workspace"
                   )}
@@ -1109,7 +1193,7 @@ export default function EduResolveApp() {
             <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-16 text-center">
               <Loader2 className="h-8 w-8 animate-spin text-navy-800" />
               <p className="mt-3 text-sm font-medium text-navy-900">
-                Loading Administrator Workspace...
+                Loading Staff Workspace...
               </p>
             </div>
           ) : (
@@ -1124,9 +1208,10 @@ export default function EduResolveApp() {
                   onDraftReply={handleDraftReply}
                   onRefreshComplaints={() => void loadAdminWorkspace()}
                   draftingComplaintId={draftingComplaintId}
-                  onLoadDemo={() => void handleLoadDemo()}
+                  onRequestResetDemo={() => setResetConfirmOpen(true)}
                   isResetting={isResetting}
                   onOpenSharePreview={openSharePreview}
+                  onOpenPlaybook={(cat) => setActivePlaybookCategory(cat)}
                 />
               )}
 
@@ -1143,7 +1228,7 @@ export default function EduResolveApp() {
 
               {activeTab === "submit" && (
                 <SubmitComplaintView
-                  isAdminMode={isAdminAuthenticated}
+                  isAdminMode={isAdminAuthenticated && portalMode === "staff"}
                   authHeaders={authHeaders}
                   onComplaintCreated={handleComplaintCreated}
                   onOpenSharePreview={openSharePreview}
@@ -1169,6 +1254,7 @@ export default function EduResolveApp() {
                   patternAlert={patternAlerts[selectedComplaintId]}
                   onNavigateToGroups={() => switchTab("groups")}
                   onOpenSharePreview={openSharePreview}
+                  onOpenPlaybook={(cat) => setActivePlaybookCategory(cat)}
                 />
               )}
 
@@ -1177,12 +1263,14 @@ export default function EduResolveApp() {
                   complaints={complaints}
                   groups={groups}
                   groupReports={groupReports}
+                  fixTrackers={fixTrackers}
                   analyzingGroupId={analyzingGroupId}
                   groupAnalysisError={groupAnalysisError}
                   onRunGroupAnalysis={handleRunGroupAnalysis}
                   onVerifyGroupHypothesis={handleVerifyGroupHypothesis}
                   onSelectForAnalysis={handleSelectForAnalysis}
                   onOpenSharePreview={openSharePreview}
+                  onOpenPlaybook={(cat) => setActivePlaybookCategory(cat)}
                 />
               )}
 
@@ -1197,6 +1285,7 @@ export default function EduResolveApp() {
                   onUpdateStatus={handleUpdateStatus}
                   onSelectForAnalysis={handleSelectForAnalysis}
                   onOpenSharePreview={openSharePreview}
+                  onOpenPlaybook={(cat) => setActivePlaybookCategory(cat)}
                 />
               )}
 
@@ -1211,7 +1300,82 @@ export default function EduResolveApp() {
             </>
           )}
         </main>
+
+        <footer className="print:hidden border-t border-slate-200 bg-white px-4 py-3 text-center text-xs text-slate-500 sm:px-6 lg:px-8">
+          Demo data · Synthetic campus records C101–C180 · Student identities
+          anonymized · AI suggests, staff verify
+        </footer>
       </div>
+
+      {/* Safe Demo Data Reset Confirmation Modal */}
+      {resetConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="safe-reset-title"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3.5">
+              <div>
+                <h3
+                  id="safe-reset-title"
+                  className="text-base font-bold text-navy-900"
+                >
+                  Confirm Demo Data Reset
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  This will reset all demo data. Continue?
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(false)}
+                aria-label="Cancel reset"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-slate-500">
+              Restores the seeded 80 complaints (C101–C180), 6 pre-analysed
+              cases, default fix trackers, and playbook checklists.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(false)}
+                disabled={isResetting}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLoadDemo()}
+                disabled={isResetting}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-navy-900 px-4 py-2 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60 cursor-pointer"
+              >
+                {isResetting ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Resetting...
+                  </>
+                ) : (
+                  "Continue Reset"
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <PlaybookModal
+        category={activePlaybookCategory}
+        progressMap={playbookProgress}
+        onToggleStep={handleTogglePlaybookStep}
+        onClose={() => setActivePlaybookCategory(null)}
+      />
 
       <ShareModal
         isOpen={shareModalOpen}

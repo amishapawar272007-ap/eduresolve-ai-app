@@ -5,6 +5,7 @@ import type {
   Complaint,
   FixTrackerRecord,
   GroupIntelligenceReport,
+  PlaybookProgressMap,
 } from "../types/grievance.ts";
 
 const PRIMARY_DATA_DIR = path.join(process.cwd(), "data");
@@ -16,6 +17,9 @@ const FALLBACK_FIX_FILE = path.join("/tmp", "eduresolve-fix-trackers.json");
 
 const PRIMARY_GROUP_AI_FILE = path.join(PRIMARY_DATA_DIR, "group-analyses.json");
 const FALLBACK_GROUP_AI_FILE = path.join("/tmp", "eduresolve-group-analyses.json");
+
+const PRIMARY_PLAYBOOK_FILE = path.join(PRIMARY_DATA_DIR, "playbooks.json");
+const FALLBACK_PLAYBOOK_FILE = path.join("/tmp", "eduresolve-playbooks.json");
 
 const PRIMARY_ADMIN_AUTH_FILE = path.join(PRIMARY_DATA_DIR, "admin-auth.json");
 const FALLBACK_ADMIN_AUTH_FILE = path.join("/tmp", "eduresolve-admin-auth.json");
@@ -38,19 +42,27 @@ export const DEFAULT_FIX_TRACKERS: FixTrackerRecord[] = [
   },
   {
     id: "FIX-102",
-    groupId: "GRP-HOSTEL-WATER-COOLER",
-    groupTitle: "Workshop Water Cooler & Classroom Breaker Maintenance",
+    groupId: "GRP-LIBRARY-ACCESS",
+    groupTitle: "Library Hours, Missing Books & E-Resource Delays",
     actionTitle:
-      "Preventive plumbing drain elbow & electrical MCB inspection across blocks",
-    markedDoneAt: "2026-10-25T09:30:00.000Z",
-    keywords: ["water cooler", "mcb breaker", "filter cartridge"],
+      "Restore extended 10 PM exam reading hall hours & EZProxy restart schedule",
+    markedDoneAt: "2026-11-24T09:30:00.000Z",
+    keywords: ["library closed", "reading hall", "ezproxy"],
   },
 ];
 
+export const DEFAULT_PLAYBOOK_PROGRESS: PlaybookProgressMap = {
+  Scholarship: [true, false, false, false],
+  Fees: [true, true, false, false],
+  "Safety & Security": [true, false, false, false],
+};
+
+// Module-level seeded in-memory cache for serverless / Vercel cold-start safety
 let activeMemoryCache: Complaint[] | null = null;
 let activeFixMemoryCache: FixTrackerRecord[] | null = null;
 let activeGroupAnalysisCache: Record<string, GroupIntelligenceReport> | null =
   null;
+let activePlaybookCache: PlaybookProgressMap | null = null;
 let activeAdminCredCache: AdminCredentialRecord | null = null;
 
 async function readJsonFile<T>(filePath: string): Promise<T | null> {
@@ -74,18 +86,35 @@ async function writeJsonFile<T>(filePath: string, data: T): Promise<boolean> {
 
 function hydrateDemoDefaults(list: Complaint[]): Complaint[] {
   const demoMap = new Map(DEMO_COMPLAINTS.map((d) => [d.id, d]));
-  return list.map((c) => {
+  const existingIds = new Set(list.map((c) => c.id));
+
+  const hydratedExisting = list.map((c) => {
     const demo = demoMap.get(c.id);
-    if (!demo) return c;
-    const isPreUpgradeDemo = !c.priorityReason && !c.assignedDepartment && !c.slaDeadline;
+    if (!demo) {
+      return {
+        ...c,
+        category:
+          (c.category as string) === "Faculty" ? "Faculty / Timetable" : c.category,
+        confidential:
+          c.confidential ?? c.category === "Safety & Security",
+      };
+    }
+    const isPreUpgradeDemo =
+      !c.priorityReason && !c.assignedDepartment && !c.slaDeadline;
     return {
       ...c,
-      urgency: isPreUpgradeDemo && demo.urgency === "Critical" ? "Critical" : c.urgency,
+      category: demo.category,
+      confidential: c.confidential ?? demo.confidential,
+      urgency:
+        isPreUpgradeDemo && demo.urgency === "Critical"
+          ? "Critical"
+          : c.urgency,
       priorityReason: c.priorityReason ?? demo.priorityReason,
       assignedDepartment: c.assignedDepartment ?? demo.assignedDepartment,
       slaDeadline: c.slaDeadline ?? demo.slaDeadline,
       actionTaken: c.actionTaken ?? demo.actionTaken,
       studentFeedback: c.studentFeedback ?? demo.studentFeedback,
+      aiAnalysis: c.aiAnalysis ?? demo.aiAnalysis,
       status:
         isPreUpgradeDemo && demo.studentFeedback?.reopened
           ? demo.status
@@ -96,6 +125,16 @@ function hydrateDemoDefaults(list: Complaint[]): Complaint[] {
           : c.resolvedAt,
     };
   });
+
+  // If upgrading from the older 40-complaint demo dataset, append C141-C180 cleanly
+  const missingExpandedDemo = DEMO_COMPLAINTS.filter(
+    (d) => !existingIds.has(d.id)
+  );
+  if (missingExpandedDemo.length > 0 && existingIds.has("C101")) {
+    return [...hydratedExisting, ...structuredClone(missingExpandedDemo)];
+  }
+
+  return hydratedExisting;
 }
 
 export async function getComplaints(): Promise<Complaint[]> {
@@ -103,6 +142,9 @@ export async function getComplaints(): Promise<Complaint[]> {
   if (Array.isArray(fromPrimary)) {
     const hydrated = hydrateDemoDefaults(fromPrimary);
     activeMemoryCache = hydrated;
+    if (hydrated.length !== fromPrimary.length) {
+      await writeJsonFile(PRIMARY_FILE, hydrated);
+    }
     return hydrated;
   }
 
@@ -169,7 +211,11 @@ export async function getGroupAnalyses(): Promise<
     await readJsonFile<Record<string, GroupIntelligenceReport>>(
       PRIMARY_GROUP_AI_FILE
     );
-  if (fromPrimary && typeof fromPrimary === "object" && !Array.isArray(fromPrimary)) {
+  if (
+    fromPrimary &&
+    typeof fromPrimary === "object" &&
+    !Array.isArray(fromPrimary)
+  ) {
     activeGroupAnalysisCache = fromPrimary;
     return fromPrimary;
   }
@@ -178,7 +224,11 @@ export async function getGroupAnalyses(): Promise<
     await readJsonFile<Record<string, GroupIntelligenceReport>>(
       FALLBACK_GROUP_AI_FILE
     );
-  if (fromFallback && typeof fromFallback === "object" && !Array.isArray(fromFallback)) {
+  if (
+    fromFallback &&
+    typeof fromFallback === "object" &&
+    !Array.isArray(fromFallback)
+  ) {
     activeGroupAnalysisCache = fromFallback;
     return fromFallback;
   }
@@ -193,6 +243,48 @@ export async function saveGroupAnalyses(
   const primaryOk = await writeJsonFile(PRIMARY_GROUP_AI_FILE, analyses);
   if (!primaryOk) {
     await writeJsonFile(FALLBACK_GROUP_AI_FILE, analyses);
+  }
+}
+
+export async function getPlaybookProgress(): Promise<PlaybookProgressMap> {
+  const fromPrimary =
+    await readJsonFile<PlaybookProgressMap>(PRIMARY_PLAYBOOK_FILE);
+  if (
+    fromPrimary &&
+    typeof fromPrimary === "object" &&
+    !Array.isArray(fromPrimary)
+  ) {
+    activePlaybookCache = fromPrimary;
+    return fromPrimary;
+  }
+
+  const fromFallback =
+    await readJsonFile<PlaybookProgressMap>(FALLBACK_PLAYBOOK_FILE);
+  if (
+    fromFallback &&
+    typeof fromFallback === "object" &&
+    !Array.isArray(fromFallback)
+  ) {
+    activePlaybookCache = fromFallback;
+    return fromFallback;
+  }
+
+  if (activePlaybookCache) {
+    return activePlaybookCache;
+  }
+
+  const seeded = structuredClone(DEFAULT_PLAYBOOK_PROGRESS);
+  await savePlaybookProgress(seeded);
+  return seeded;
+}
+
+export async function savePlaybookProgress(
+  progress: PlaybookProgressMap
+): Promise<void> {
+  activePlaybookCache = progress;
+  const primaryOk = await writeJsonFile(PRIMARY_PLAYBOOK_FILE, progress);
+  if (!primaryOk) {
+    await writeJsonFile(FALLBACK_PLAYBOOK_FILE, progress);
   }
 }
 
@@ -231,6 +323,7 @@ export async function resetToDemoComplaints(): Promise<Complaint[]> {
   await saveComplaints(fresh);
   await saveFixTrackers(structuredClone(DEFAULT_FIX_TRACKERS));
   await saveGroupAnalyses({});
+  await savePlaybookProgress(structuredClone(DEFAULT_PLAYBOOK_PROGRESS));
   return fresh;
 }
 

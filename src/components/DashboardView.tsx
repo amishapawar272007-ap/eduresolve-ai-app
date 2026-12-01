@@ -4,12 +4,15 @@ import {
   AlertTriangle,
   ArrowRight,
   BarChart3,
+  Calendar,
   Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Copy,
   Download,
   Info,
+  Layers,
   Loader2,
   Mail,
   MapPin,
@@ -17,6 +20,7 @@ import {
   RotateCcw,
   Search,
   Share2,
+  ShieldAlert,
   Sparkles,
   X,
 } from "lucide-react";
@@ -42,12 +46,15 @@ import {
 } from "../lib/share";
 import {
   computeEarlyWarningRadar,
+  computeSeasonalSpikeCalendar,
   computeTopLocationHotspots,
   evaluateComplaintSla,
   extractLocationsFromComplaint,
   getEscalationLadderInfo,
   hasStudentDistressFlag,
+  isConfidentialComplaint,
   resolveDepartmentLabel,
+  searchComplaintsAndGroups,
 } from "../lib/analytics";
 import TrackComplaintBox from "./TrackComplaintBox";
 
@@ -60,9 +67,10 @@ interface DashboardViewProps {
   onDraftReply: (complaintId: string) => Promise<void>;
   onRefreshComplaints?: () => void;
   draftingComplaintId: string | null;
-  onLoadDemo: () => void;
+  onRequestResetDemo: () => void;
   isResetting: boolean;
   onOpenSharePreview: (title: string, text: string) => void;
+  onOpenPlaybook: (category: ComplaintCategory) => void;
 }
 
 const CATEGORY_BAR_COLOR: Record<ComplaintCategory, string> = {
@@ -70,7 +78,13 @@ const CATEGORY_BAR_COLOR: Record<ComplaintCategory, string> = {
   Fees: "bg-navy-600",
   Examination: "bg-sky-700",
   Infrastructure: "bg-slate-600",
-  Faculty: "bg-slate-500",
+  Hostel: "bg-indigo-700",
+  Library: "bg-teal-700",
+  "Wi-Fi / IT": "bg-cyan-700",
+  Transport: "bg-amber-600",
+  Placement: "bg-emerald-700",
+  "Faculty / Timetable": "bg-slate-500",
+  "Safety & Security": "bg-rose-700",
   Other: "bg-slate-400",
 };
 
@@ -106,7 +120,7 @@ function formatAverageResolutionTime(complaints: Complaint[]): {
   }
 
   if (durationsHours.length === 0) {
-    return { value: "—", sublabel: "No timestamped closures yet" };
+    return { value: "—", sublabel: "based on 0 resolved" };
   }
 
   const avgHours =
@@ -114,13 +128,13 @@ function formatAverageResolutionTime(complaints: Complaint[]): {
   if (avgHours < 24) {
     return {
       value: `${avgHours.toFixed(1)} hrs`,
-      sublabel: `Across ${durationsHours.length} resolved cases`,
+      sublabel: `based on ${durationsHours.length} resolved`,
     };
   }
   const avgDays = avgHours / 24;
   return {
     value: `${avgDays.toFixed(1)} days`,
-    sublabel: `Across ${durationsHours.length} resolved cases`,
+    sublabel: `based on ${durationsHours.length} resolved`,
   };
 }
 
@@ -133,9 +147,10 @@ export default function DashboardView({
   onDraftReply,
   onRefreshComplaints,
   draftingComplaintId,
-  onLoadDemo,
+  onRequestResetDemo,
   isResetting,
   onOpenSharePreview,
+  onOpenPlaybook,
 }: DashboardViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<"All" | ComplaintStatus>(
@@ -287,6 +302,11 @@ export default function DashboardView({
     [complaints]
   );
 
+  const seasonalCalendar = useMemo(
+    () => computeSeasonalSpikeCalendar(complaints),
+    [complaints]
+  );
+
   const handleSelectHotspot = (location: string) => {
     const next = locationFilter === location ? null : location;
     setLocationFilter(next);
@@ -307,13 +327,20 @@ export default function DashboardView({
   );
 
   const hasSampleDemoRecords = useMemo(
-    () => complaints.some((c) => /^C1[0-3]\d$|^C140$/.test(c.id)),
+    () => complaints.some((c) => /^C1[0-8]\d$/.test(c.id)),
     [complaints]
   );
 
+  const searchResults = useMemo(
+    () => searchComplaintsAndGroups(searchQuery, complaints, groups),
+    [searchQuery, complaints, groups]
+  );
+
   const filteredComplaints = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return [...complaints]
+    const base = searchQuery.trim()
+      ? searchResults.matchingComplaints
+      : complaints;
+    return [...base]
       .sort((a, b) => {
         const aDistress = hasStudentDistressFlag(a.description) ? 1 : 0;
         const bDistress = hasStudentDistressFlag(b.description) ? 1 : 0;
@@ -344,19 +371,12 @@ export default function DashboardView({
         ) {
           return false;
         }
-        if (
-          q &&
-          !c.id.toLowerCase().includes(q) &&
-          !c.description.toLowerCase().includes(q) &&
-          !c.category.toLowerCase().includes(q)
-        ) {
-          return false;
-        }
         return true;
       });
   }, [
     complaints,
     searchQuery,
+    searchResults.matchingComplaints,
     statusFilter,
     categoryFilter,
     priorityFilter,
@@ -412,10 +432,10 @@ export default function DashboardView({
           <div className="flex items-start gap-2.5 sm:items-center">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-navy-700 sm:mt-0" />
             <span>
-              <strong>Sample / Demo Dataset Notice:</strong> Records{" "}
-              <span className="font-mono font-semibold">C101–C140</span> are
+              <strong>Demo Dataset Notice:</strong> Records{" "}
+              <span className="font-mono font-semibold">C101–C180</span> are
               synthetic campus demonstration examples (not real student data).
-              New submissions (<span className="font-mono">C141+</span>) save
+              New submissions (<span className="font-mono">C181+</span>) save
               persistently alongside them.
             </span>
           </div>
@@ -431,7 +451,7 @@ export default function DashboardView({
       )}
 
       {/* Intro Header & Core KPI Strip */}
-      <section className="rounded-xl border border-slate-200 bg-white p-6">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl">
             <p className="text-xs font-medium text-navy-700">
@@ -474,11 +494,11 @@ export default function DashboardView({
             </button>
             <button
               type="button"
-              onClick={onLoadDemo}
+              onClick={onRequestResetDemo}
               disabled={isResetting}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {isResetting ? "Resetting..." : "Reset Sample Data"}
+              {isResetting ? "Resetting..." : "Reset Demo Data"}
             </button>
             <button
               type="button"
@@ -501,7 +521,7 @@ export default function DashboardView({
               {totalCount}
             </p>
             <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
-              {analyzedCount} AI-analysed
+              AI-Analysed: {analyzedCount}
             </p>
           </div>
 
@@ -609,6 +629,50 @@ export default function DashboardView({
         compact
         onFeedbackRecorded={onRefreshComplaints}
       />
+
+      {/* Seasonal Spike Calendar Strip */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
+        <div className="flex flex-col gap-1 border-b border-slate-100 pb-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-2">
+            <Calendar className="h-4 w-4 text-navy-700 shrink-0" />
+            <div>
+              <h3 className="text-base font-semibold text-navy-900">
+                Seasonal Spike Calendar
+              </h3>
+              <p className="text-xs text-slate-500">
+                Likely busy academic grievance periods based on historical complaint dates &amp; campus milestones
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-medium text-amber-800 shrink-0">
+            Highlighted = busy / spike window
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12">
+          {seasonalCalendar.map((m) => (
+            <div
+              key={m.label}
+              title={m.reason}
+              className={`rounded-lg border p-2 text-center transition ${
+                m.isBusyPeriod
+                  ? "border-amber-300 bg-amber-50/70"
+                  : "border-slate-200 bg-slate-50/60"
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-navy-900">{m.label}</span>
+                <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                  {m.complaintCount}
+                </span>
+              </div>
+              <p className="mt-1 line-clamp-2 min-h-[28px] text-[10px] leading-tight text-slate-600">
+                {m.expectedSpikeTag ?? "Routine"}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Early Warning Radar + Top 5 Location Hotspots */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
@@ -1022,19 +1086,18 @@ export default function DashboardView({
         </section>
       </div>
 
-      {/* Filterable Complaints Ledger */}
+      {/* Filterable Complaints Ledger + Search by Problem */}
       <section
         id="grievance-registry"
-        className="rounded-xl border border-slate-200 bg-white"
+        className="rounded-xl border border-slate-200 bg-white overflow-hidden"
       >
-        <div className="flex flex-col gap-4 border-b border-slate-200 p-6 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 border-b border-slate-200 p-4 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h3 className="text-base font-semibold text-navy-900">
-              Grievance Registry
+              Grievance Registry &amp; Search by Problem
             </h3>
             <p className="mt-0.5 text-xs text-slate-500">
-              Search or filter anonymized complaints and open any entry in the
-              Gemini AI workspace
+              Search complaints and repeated groups by keyword (e.g., &ldquo;Wi-Fi&rdquo;, &ldquo;projector&rdquo;, &ldquo;stipend&rdquo;) or filter by status
             </p>
             {locationFilter && (
               <div className="mt-2 inline-flex items-center gap-2 rounded-md border border-navy-200 bg-navy-50 px-2.5 py-1 text-xs font-semibold text-navy-900">
@@ -1052,16 +1115,16 @@ export default function DashboardView({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full sm:w-56">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ID, keyword, or location..."
-                aria-label="Search complaints"
-                className="w-52 rounded-lg border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-navy-700"
+                placeholder="Search Wi-Fi, projector, ID..."
+                aria-label="Search complaints and groups by problem"
+                className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-9 pr-3 text-xs text-slate-900 outline-none focus:border-navy-700"
               />
             </div>
 
@@ -1110,7 +1173,7 @@ export default function DashboardView({
               SLA / Escalate ({overdueOrNeedsEscalationCount})
             </button>
 
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
               {(["All", ...COMPLAINT_STATUSES] as const).map((st) => (
                 <button
                   key={st}
@@ -1129,10 +1192,46 @@ export default function DashboardView({
           </div>
         </div>
 
+        {/* Matching Groups when searching by problem keyword */}
+        {searchQuery.trim() && searchResults.matchingGroups.length > 0 && (
+          <div className="border-b border-slate-200 bg-navy-50/40 px-4 py-3 sm:px-6">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-bold text-navy-900">
+                <Layers className="h-3.5 w-3.5 text-navy-700" />
+                Matching Pattern Groups ({searchResults.matchingGroups.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate("groups")}
+                className="font-semibold text-navy-700 hover:underline cursor-pointer"
+              >
+                Open Groups Workspace
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {searchResults.matchingGroups.map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => onNavigate("groups")}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-navy-200 bg-white px-2.5 py-1 text-xs font-medium text-navy-900 hover:bg-navy-50 cursor-pointer"
+                >
+                  <span className="font-semibold">{g.title}</span>
+                  <span className="font-mono text-slate-500">
+                    ({g.complaintIds.length})
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {filteredComplaints.length === 0 ? (
           <div className="p-10 text-center">
             <p className="text-sm font-medium text-slate-700">
-              No complaints match your current filter criteria.
+              {searchQuery.trim()
+                ? `No complaints or groups match "${searchQuery.trim()}" with current filters.`
+                : "No complaints match your current filter criteria."}
             </p>
             <button
               type="button"
@@ -1156,16 +1255,26 @@ export default function DashboardView({
               const sla = evaluateComplaintSla(c);
               const escalationLadder = getEscalationLadderInfo(c);
               const isDistressRisk = hasStudentDistressFlag(c.description);
+              const confidential = isConfidentialComplaint(c);
               return (
                 <div
                   key={c.id}
-                  className="flex flex-col gap-3 px-6 py-4 transition hover:bg-slate-50/70 md:flex-row md:items-center md:justify-between"
+                  className="flex flex-col gap-3 px-4 py-4 sm:px-6 transition hover:bg-slate-50/70 md:flex-row md:items-center md:justify-between"
                 >
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span className="font-mono font-semibold text-navy-900">
                         {c.id}
                       </span>
+                      {confidential && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-900">
+                            <ShieldAlert className="h-3 w-3" />
+                            Confidential
+                          </span>
+                        </>
+                      )}
                       {isDistressRisk && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1255,6 +1364,14 @@ export default function DashboardView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlaybook(c.category)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ClipboardList className="h-3.5 w-3.5 text-navy-700" />
+                      Playbook
+                    </button>
                     {escalationLadder && (
                       <button
                         type="button"
